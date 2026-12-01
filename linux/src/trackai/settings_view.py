@@ -69,13 +69,25 @@ class SettingsWindow(Gtk.Window):
         self.set_icon_name("trackai")
         self.get_style_context().add_class("tc-settings")
         self.connect("delete-event", self._on_delete)
+        self.connect("key-press-event", self._on_key_press)
 
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(content)
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         outer.set_border_width(18)
         scroller.add(outer)
-        self.add(scroller)
+        content.pack_start(scroller, True, True, 0)
+        # Outside the scroller, so it stays put: tiling window managers often
+        # draw the dialog without a title bar, and so without its close button.
+        content.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        footer.set_border_width(12)
+        self.close_button = Gtk.Button(label="Close")
+        self.close_button.connect("clicked", lambda _button: self.hide())
+        footer.pack_end(self.close_button, False, False, 0)
+        content.pack_start(footer, False, False, 0)
 
         outer.pack_start(self._menu_bar_section(), False, False, 0)
         outer.pack_start(self._thresholds_section(), False, False, 0)
@@ -90,6 +102,16 @@ class SettingsWindow(Gtk.Window):
 
     def _menu_bar_section(self):
         frame, box = _section("Tray icon")
+
+        caption = Gtk.Label(label="Show in tray")
+        caption.set_xalign(0.0)
+        caption.get_style_context().add_class("tc-row-label")
+        box.pack_start(caption, False, False, 0)
+        self.tray_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.pack_start(self.tray_box, False, False, 0)
+        self._reload_tray_checks()
+        box.pack_start(_hint("Each checked provider gets its own logo, in the Providers order "
+                             "below. With none checked, one bolt shows their average."), False, False, 0)
 
         self.metric_combo = Gtk.ComboBoxText()
         for key, label in COLOR_METRICS:
@@ -111,26 +133,9 @@ class SettingsWindow(Gtk.Window):
         self.placement_row = _row("Percentage position", self.placement_combo)
         self.placement_row.set_sensitive(self.settings.show_percent_in_menu_bar)
         box.pack_start(self.placement_row, False, False, 0)
-        box.pack_start(_hint("Beside needs a tray that keeps wide icons; "
-                             "most trays shrink them to a square."), False, False, 0)
+        box.pack_start(_hint("Beside, or more than one provider shown, needs a tray that keeps "
+                             "wide icons; most trays shrink them to a square."), False, False, 0)
 
-        mode = Gtk.ComboBoxText()
-        for key, title in (("average", "Average"), ("highest", "Highest"), ("single", "Single account")):
-            mode.append(key, title)
-        mode.set_active_id(self.settings.icon_mode)
-        mode.connect("changed", lambda combo: setattr(self.settings, "icon_mode", combo.get_active_id() or "average"))
-        box.pack_start(_row("Combine providers", mode), False, False, 0)
-        for provider in PROVIDERS:
-            check = Gtk.CheckButton(label="Include " + provider.name + " in tray calculation")
-            check.get_child().get_style_context().add_class("tc-row-label")
-            check.set_active(provider.kind in self.settings.icon_providers)
-            check.connect("toggled", self._toggle_provider, provider.kind, "icon_providers")
-            box.pack_start(check, False, False, 0)
-        self.account_combo = Gtk.ComboBoxText()
-        self._reload_account_combo()
-        self.account_combo.connect("changed", self._on_account_changed)
-        self.account_row = _row("Tray icon account", self.account_combo)
-        box.pack_start(self.account_row, False, False, 0)
         return frame
 
     def _thresholds_section(self):
@@ -215,7 +220,11 @@ class SettingsWindow(Gtk.Window):
         values = [v for v in values if v != kind]
         if check.get_active():
             values.append(kind)
+        order = list(self.settings.provider_order)
+        values.sort(key=lambda k: order.index(k) if k in order else len(order))
         setattr(self.settings, field, values)
+        if field == "enabled_providers":
+            self._reload_tray_checks()
         self.state.refresh()
 
     def _providers_section(self):
@@ -260,6 +269,7 @@ class SettingsWindow(Gtk.Window):
             order[index], order[other] = order[other], order[index]
             self.settings.provider_order = order
             self._reload_providers()
+            self._reload_tray_checks()
 
     def _accounts_section(self):
         frame, box = _section("Extra Claude accounts")
@@ -285,16 +295,26 @@ class SettingsWindow(Gtk.Window):
 
     # -- dynamic bits ------------------------------------------------------
 
-    def _reload_account_combo(self):
-        combo = self.account_combo
+    def _reload_tray_checks(self):
+        """One check per provider, in the Providers order; a disabled provider
+        has no data to draw, so its check is greyed out."""
         was_loading = self._loading
         self._loading = True
-        combo.remove_all()
-        combo.append("", "First enabled account")
-        for data in self.state.accounts:
-            combo.append(data.id, data.label)
-        if combo.set_active_id(self.settings.default_account_id) is False:
-            combo.set_active_id("")
+        for child in self.tray_box.get_children():
+            child.destroy()
+        registry = {p.kind: p for p in PROVIDERS}
+        self.tray_checks = {}
+        for kind in self.settings.provider_order:
+            if kind not in registry:
+                continue
+            check = Gtk.CheckButton(label=registry[kind].name)
+            check.get_child().get_style_context().add_class("tc-row-label")
+            check.set_active(kind in self.settings.icon_providers)
+            check.set_sensitive(kind in self.settings.enabled_providers)
+            check.connect("toggled", self._toggle_provider, kind, "icon_providers")
+            self.tray_box.pack_start(check, False, False, 0)
+            self.tray_checks[kind] = check
+        self.tray_box.show_all()
         self._loading = was_loading
 
     def _reload_dirs(self):
@@ -315,18 +335,17 @@ class SettingsWindow(Gtk.Window):
             self.dirs_box.pack_start(row, False, False, 0)
         self.dirs_box.show_all()
 
-    def refresh_accounts(self):
-        """Called when the account list changes underneath the window."""
-        if not self.get_visible():
-            return
-        self._reload_account_combo()
-        self.account_row.set_visible(len(self.state.accounts) > 1)
-
     # -- handlers ----------------------------------------------------------
 
     def _on_delete(self, *_args):
         self.hide()
         return True
+
+    def _on_key_press(self, _window, event):
+        if event.keyval == Gdk.KEY_Escape:
+            self.hide()
+            return True
+        return False
 
     def _on_metric_changed(self, combo):
         if self._loading:
@@ -345,11 +364,6 @@ class SettingsWindow(Gtk.Window):
         if self._loading:
             return
         self.settings.percent_placement = combo.get_active_id() or "under"
-
-    def _on_account_changed(self, combo):
-        if self._loading:
-            return
-        self.settings.default_account_id = combo.get_active_id() or ""
 
     def _on_warn_changed(self, scale, readout):
         value = round(scale.get_value())
@@ -414,8 +428,7 @@ class SettingsWindow(Gtk.Window):
     # -- presentation ------------------------------------------------------
 
     def present_window(self):
-        self._reload_account_combo()
+        self._reload_tray_checks()
         self._reload_dirs()
         self.show_all()
-        self.account_row.set_visible(len(self.state.accounts) > 1)
         self.present()

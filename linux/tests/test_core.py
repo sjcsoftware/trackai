@@ -326,8 +326,48 @@ class SettingsTests(unittest.TestCase):
         settings = settings_mod.Settings()
         self.assertEqual(settings.provider_order, ["codex", "claude", "copilot"])
         self.assertEqual(settings.enabled_providers, ["codex", "copilot"])
-        self.assertEqual(settings.icon_providers, ["claude", "codex", "copilot"])
+        # A new provider is not put in the tray unasked: it would widen the icon.
+        self.assertEqual(settings.icon_providers, [])
         self.assertEqual(settings_mod.DEFAULTS["providerOrder"], ["claude", "codex", "copilot"])
+
+    def _load(self, stored):
+        import importlib
+        settings_mod = importlib.import_module("trackai.settings")
+        settings_mod.ensure_dir(settings_mod.CONFIG_DIR)
+        with open(settings_mod.SETTINGS_FILE, "w", encoding="utf-8") as fh:
+            json.dump(stored, fh)
+        return settings_mod
+
+    def test_tray_shows_the_bolt_by_default_and_keeps_stored_choices(self):
+        settings_mod = self._load({})
+        self.assertEqual(settings_mod.Settings().icon_providers, [])
+        settings_mod = self._load({"iconProviders": ["copilot", "gemini", "claude"]})
+        self.assertEqual(settings_mod.Settings().icon_providers, ["copilot", "claude"])
+
+    def test_legacy_icon_mode_keeps_the_tray_looking_the_same(self):
+        # "single" was one provider's mark: that provider alone is shown.
+        settings_mod = self._load({"iconMode": "single", "defaultAccountID": "codex:/home/u/.codex",
+                                   "iconProviders": ["claude", "codex", "copilot"]})
+        settings = settings_mod.Settings()
+        self.assertEqual(settings.icon_providers, ["codex"])
+        # "First enabled account" (or an unknown id) means the first enabled provider.
+        settings_mod = self._load({"iconMode": "single", "defaultAccountID": "",
+                                   "providerOrder": ["copilot", "claude", "codex"],
+                                   "enabledProviders": ["claude", "codex"]})
+        self.assertEqual(settings_mod.Settings().icon_providers, ["claude"])
+        # "average" and "highest" were one bolt: nothing checked keeps the bolt.
+        for mode in ("average", "highest"):
+            settings_mod = self._load({"iconMode": mode, "iconProviders": ["claude", "codex"]})
+            self.assertEqual(settings_mod.Settings().icon_providers, [])
+        # The first save drops the old keys, so the migration runs only once.
+        settings_mod = self._load({"iconMode": "single", "defaultAccountID": "codex:x"})
+        settings = settings_mod.Settings()
+        settings.icon_providers = ["claude", "codex", "copilot"]
+        with open(settings_mod.SETTINGS_FILE, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        self.assertNotIn("iconMode", saved)
+        self.assertNotIn("defaultAccountID", saved)
+        self.assertEqual(settings_mod.Settings().icon_providers, ["claude", "codex", "copilot"])
 
     def test_listeners(self):
         import importlib

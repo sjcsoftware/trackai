@@ -96,9 +96,89 @@ panel.rebuild()
 render(panel, "linux-detailed")
 window = SettingsWindow(state, lambda: None)
 render(window, "linux-settings")
+# "Show in tray": one check per provider, in the Providers order.
+assert list(window.tray_checks) == settings.provider_order
+assert settings.icon_providers == [] and state.icon_kind() is None, "the bolt by default"
+for kind in ("copilot", "claude", "codex"):
+    window.tray_checks[kind].set_active(True)
+assert settings.icon_providers == ["claude", "codex", "copilot"], settings.icon_providers
+assert [k for k, _ in state.tray_items()] == ["claude", "codex", "copilot"]
+window.tray_checks["codex"].set_active(False)
+assert settings.icon_providers == ["claude", "copilot"]
+assert state.icon_kind() is None
+window.tray_checks["claude"].set_active(False)
+assert state.icon_kind() == "copilot", "one checked provider shows its own mark"
+for kind in ("claude", "codex"):
+    window.tray_checks[kind].set_active(True)
+# Disabling a provider greys out its tray check.
+window._reload_providers()
+enabled = [c for c in window.order_box.get_children()[1].get_children() if isinstance(c, Gtk.CheckButton)][0]
+enabled.set_active(False)
+assert "codex" not in settings.enabled_providers and not window.tray_checks["codex"].get_sensitive()
+enabled.set_active(True)
+assert window.tray_checks["codex"].get_sensitive()
+# The Close button and Escape hide the window (it is kept for the next open).
+window.present_window()
+assert window.get_visible()
+window.close_button.clicked()
+assert not window.get_visible(), "Close hides the settings window"
+window.present_window()
+event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+event.keyval = Gdk.KEY_Escape
+event.window = window.get_window()
+window.emit("key-press-event", event)
+assert not window.get_visible(), "Escape hides the settings window"
+window.present_window()
+render(window, "linux-settings-tray")
+
+
+def tray_png(maps, name, scale=4):
+    """The largest tray pixmap, enlarged on a dark bar, as a preview."""
+    import cairo
+    width, height, data = maps[-1]
+    rgba = bytearray()
+    for i in range(0, len(data), 4):
+        a, r, g, b = data[i:i + 4]
+        rgba += bytes((r * a // 255, g * a // 255, b * a // 255, a))
+    stride = cairo.ImageSurface.format_stride_for_width(cairo.FORMAT_ARGB32, width)
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+    buf = surface.get_data()
+    for row in range(height):
+        for col in range(width):
+            r, g, b, a = rgba[(row * width + col) * 4:(row * width + col) * 4 + 4]
+            px = row * stride + col * 4
+            buf[px:px + 4] = bytes((b, g, r, a)) if sys.byteorder == "little" else bytes((a, r, g, b))
+    surface.mark_dirty()
+    pad = 8
+    out_surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width * scale + 2 * pad, height * scale + 2 * pad)
+    ctx = cairo.Context(out_surface)
+    ctx.set_source_rgb(0.12, 0.12, 0.13)
+    ctx.paint()
+    ctx.translate(pad, pad)
+    ctx.scale(scale, scale)
+    ctx.set_source_surface(surface, 0, 0)
+    ctx.get_source().set_filter(cairo.FILTER_NEAREST)
+    ctx.paint()
+    out_surface.write_to_png(str(out / (name + ".png")))
+
+
+from trackai import status_icon
+state.accounts.sort(key=lambda d: settings.provider_order.index(d.kind))
+for show, placement, name in ((False, "under", "tray-strip"), (True, "under", "tray-strip-under"),
+                              (True, "beside", "tray-strip-beside")):
+    segments = []
+    for kind, value in state.tray_items():
+        rgb_name = settings.usage_color_name(value) if value is not None else "gray"
+        text = status_icon.percent_text(value, placement == "beside") if show and value is not None else None
+        segments.append((rgb_name, kind, value, text))
+    maps = status_icon.strip_pixmaps(segments, placement == "beside")
+    assert len(segments) == 3 and maps[-1][0] > 3 * maps[-1][1]
+    tray_png(maps, name)
 # Exercise actual controls, order/enabling, and empty/single provider rebuilds.
 window._move_provider(None, "codex", -1)
 assert settings.provider_order[0] == "codex"
+assert list(window.tray_checks) == settings.provider_order, "tray checks follow the Providers order"
+assert [k for k, _ in state.tray_items()] == ["codex", "claude", "copilot"]
 window.metric_combo.set_active_id("weekly")
 assert settings.color_metric == "weekly"
 window.warn_scale.set_value(90)
@@ -109,4 +189,4 @@ for data in (state.accounts[:1], []):
     render(panel, "linux-empty" if not data else "linux-single")
 window.destroy()
 panel.destroy()
-print("GTK overview, detailed, settings, ordering, thresholds, and empty/single-provider smoke checks passed")
+print("GTK overview, detailed, settings (tray checks, Close, Escape), tray strips, ordering, thresholds, and empty/single-provider smoke checks passed")

@@ -29,37 +29,28 @@ class AppState:
         return next((d for d in self.accounts if d.id == self.selected_account_id),
                     self.accounts[0] if self.accounts else None)
 
-    @property
-    def menu_bar_account(self):
-        return next((d for d in self.accounts if d.id == self.settings.default_account_id),
-                    self.selected_account)
+    def tray_accounts(self):
+        """Accounts the tray draws, one glyph each, in the Providers order."""
+        order = list(self.settings.provider_order)
+        shown = [d for d in self.accounts if d.kind in self.settings.icon_providers]
+        return sorted(shown, key=lambda d: order.index(d.kind) if d.kind in order else len(order))
 
-    def _icon_values(self):
-        """(account, percent) pairs the tray icon is computed from."""
-        if self.settings.icon_mode == "single":
-            data = [self.menu_bar_account] if self.menu_bar_account else []
-        else:
-            data = [d for d in self.accounts if d.kind in self.settings.icon_providers]
-        pairs = [(d, d.metric_percent(self.settings.color_metric)) for d in data]
-        return [(d, v) for d, v in pairs if v is not None]
+    def tray_items(self):
+        """[(kind, percent or None)] for the tray, left to right."""
+        metric = self.settings.color_metric
+        return [(d.kind, d.metric_percent(metric)) for d in self.tray_accounts()]
 
     def icon_percent(self):
-        values = [v for _, v in self._icon_values()]
-        if not values:
-            return None
-        return max(values) if self.settings.icon_mode == "highest" else sum(values) / len(values)
+        """One reading for the bolt and the panel header: the tray account's,
+        or the average of the tray's (every account's when none is chosen)."""
+        data = self.tray_accounts() or self.accounts
+        values = [v for v in (d.metric_percent(self.settings.color_metric) for d in data) if v is not None]
+        return sum(values) / len(values) if values else None
 
     def icon_kind(self):
-        """Provider whose mark the tray shows; None means the bolt (average)."""
-        mode = self.settings.icon_mode
-        if mode == "single":
-            account = self.menu_bar_account
-            return account.kind if account else None
-        if mode == "highest":
-            values = self._icon_values()
-            if values:
-                return max(values, key=lambda pair: pair[1])[0].kind
-        return None
+        """Provider mark for a single-glyph icon; None means the bolt."""
+        data = self.tray_accounts()
+        return data[0].kind if len(data) == 1 else None
 
     def select(self, account_id):
         self.selected_account_id = account_id

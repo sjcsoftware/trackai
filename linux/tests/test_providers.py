@@ -375,35 +375,58 @@ class ProviderStateTests(unittest.TestCase):
         future = UsageEntry("future", "claude-sonnet-5", NOW + timedelta(days=2), 100, 0, 0, 0)
         self.assertEqual(scanner._aggregate(records + [future]).all_time.total, 30)
 
-    def test_average_highest_single_and_legacy_daily(self):
+    def _tray_state(self, **values):
         settings = Settings().snapshot()
-        settings._values.update(colorMetric="session", iconMode="average", iconProviders=["claude", "codex"])
+        settings._values.update(colorMetric="session", providerOrder=["claude", "codex", "copilot"])
+        settings._values.update(values)
         state = AppState(settings)
-        for kind, percent in (("claude", 20), ("codex", 80)):
+        for kind, percent in (("copilot", 5), ("claude", 20), ("codex", 80)):
             data = ProviderSnapshot(kind, kind, "/" + kind)
-            data.api = ApiUsage([LimitInfo("session", "session", percent, None)], None, NOW)
+            data.api = ApiUsage([LimitInfo("x", data.primary_limit, percent, None)], None, NOW)
             state.accounts.append(data)
-        self.assertEqual(state.icon_percent(), 50)
+        return settings, state
+
+    def test_tray_shows_each_checked_provider_in_provider_order(self):
+        settings, state = self._tray_state(iconProviders=["copilot", "claude", "codex"])
+        self.assertEqual(state.tray_items(), [("claude", 20), ("codex", 80), ("copilot", 5)])
         self.assertIsNone(state.icon_kind())
-        settings._values["iconMode"] = "highest"
+        self.assertEqual(state.icon_percent(), 35)
+        # Reordering the providers reorders the tray without a refresh.
+        settings._values["providerOrder"] = ["copilot", "codex", "claude"]
+        self.assertEqual([k for k, _ in state.tray_items()], ["copilot", "codex", "claude"])
+        # Unchecking hides; the header bolt averages only what is shown.
+        settings._values["iconProviders"] = ["codex", "claude"]
+        self.assertEqual(state.tray_items(), [("codex", 80), ("claude", 20)])
+        self.assertEqual(state.icon_percent(), 50)
+
+    def test_one_checked_provider_shows_its_mark(self):
+        _, state = self._tray_state(iconProviders=["codex"])
+        self.assertEqual(state.tray_items(), [("codex", 80)])
+        self.assertEqual(state.icon_kind(), "codex")
         self.assertEqual(state.icon_percent(), 80)
-        self.assertEqual(state.icon_kind(), "codex")
-        settings._values["iconMode"] = "single"
-        self.assertEqual(state.icon_percent(), 20)
-        self.assertEqual(state.icon_kind(), "claude")
-        settings._values["defaultAccountID"] = state.accounts[1].id
-        self.assertEqual(state.icon_kind(), "codex")
-        # No provider has a daily limit: a "daily" left by an older version reads the 5h limit.
+
+    def test_none_checked_is_the_bolt_for_the_average(self):
+        _, state = self._tray_state(iconProviders=[])
+        self.assertEqual(state.tray_items(), [])
+        self.assertIsNone(state.icon_kind())
+        self.assertAlmostEqual(state.icon_percent(), 35)
+        # A checked provider with no account (disabled, not installed) draws nothing.
+        _, state = self._tray_state(iconProviders=["codex"])
+        state.accounts = [d for d in state.accounts if d.kind != "codex"]
+        self.assertEqual(state.tray_items(), [])
+        self.assertIsNone(state.icon_kind())
+
+    def test_unknown_reading_keeps_its_glyph_and_legacy_daily(self):
+        settings, state = self._tray_state(iconProviders=["claude", "codex"])
+        state.accounts[1].api = None      # claude: nothing to read yet
+        self.assertEqual(state.tray_items(), [("claude", None), ("codex", 80)])
+        self.assertEqual(state.icon_percent(), 80)
+        # A "daily" left by an older version reads the primary limit.
         settings._values["colorMetric"] = "daily"
-        self.assertEqual(state.icon_percent(), 80)
-        self.assertEqual(state.icon_kind(), "codex")
-        settings._values["iconMode"] = "highest"
-        self.assertEqual(state.icon_kind(), "codex")
-        # With nothing to read, "highest" shows the bolt.
+        self.assertEqual(state.tray_items(), [("claude", None), ("codex", 80)])
         for data in state.accounts:
             data.api = None
         self.assertIsNone(state.icon_percent())
-        self.assertIsNone(state.icon_kind())
 
     def test_provider_order_disable_and_failure_isolation(self):
         class Fake:

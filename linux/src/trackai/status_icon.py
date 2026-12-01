@@ -1,7 +1,8 @@
 """The TrackAI tray icon (port of StatusIcon.swift).
 
-The bolt stands for the average across providers and fills from the bottom as
-usage climbs; a single or highest reading shows that provider's own mark.
+Each provider chosen for the tray shows its own mark, coloured by its own
+reading, side by side in the Providers order. With none chosen, the bolt stands
+for the average across providers and fills from the bottom as usage climbs.
 Everything is drawn with cairo, then handed to the tray either as
 StatusNotifierItem pixmaps or as a pixbuf for the legacy XEmbed tray, so no
 icon files are written or looked up in a theme.
@@ -222,8 +223,7 @@ def pixmaps(state, kind=None, percent=None, text=None, beside=False):
     Square unless ``beside`` and ``text`` ask for the wide "beside" layout."""
     if cairo is None:
         return []
-    # The bolt's fill is quantised so a refresh only redraws on visible change.
-    level = None if kind else int(round(max(0.0, min(100.0, percent or 0.0)) / 5.0)) * 5
+    level = _level(kind, percent)
     beside = bool(beside and text)
     key = (state, kind, level, text or None, beside)
     cached = _pixmap_cache.get(key)
@@ -236,6 +236,57 @@ def pixmaps(state, kind=None, percent=None, text=None, beside=False):
             else:
                 surface = render_surface(size, rgb, kind, level, text)
             cached.append((surface.get_width(), size, surface_to_argb(surface)))
+        if len(_pixmap_cache) > 64:
+            _pixmap_cache.clear()
+        _pixmap_cache[key] = cached
+    return cached
+
+
+# Space between two accounts' glyphs, as a share of the icon height.
+SEGMENT_GAP = 0.35
+
+
+def _level(kind, percent):
+    """The bolt's fill, quantised so a refresh only redraws on visible change."""
+    return None if kind else int(round(max(0.0, min(100.0, percent or 0.0)) / 5.0)) * 5
+
+
+def strip_pixmaps(segments, beside=False):
+    """[(width, height, ARGB bytes)] for several accounts side by side.
+
+    ``segments`` is [(state, kind, percent, text)], left to right. Each is
+    drawn as ``pixmaps`` would draw it alone (square, or glyph and text when
+    ``beside``), with a gap between them, as one wide pixmap per height. A
+    single segment is exactly the ``pixmaps`` icon."""
+    if cairo is None or not segments:
+        return []
+    if len(segments) == 1:
+        return pixmaps(*segments[0], beside=beside)
+    parts = tuple((state, kind, _level(kind, percent), text or None)
+                  for state, kind, percent, text in segments)
+    key = ("strip", parts, bool(beside))
+    cached = _pixmap_cache.get(key)
+    if cached is None:
+        cached = []
+        for size in PIXMAP_SIZES:
+            surfaces = []
+            for state, kind, level, text in parts:
+                rgb = STATE_COLORS.get(state, COLOR_GRAY)
+                if beside and text:
+                    surfaces.append(render_beside_surface(size, rgb, kind, level, text))
+                else:
+                    surfaces.append(render_surface(size, rgb, kind, level, text))
+            gap = int(round(size * SEGMENT_GAP))
+            width = sum(s.get_width() for s in surfaces) + gap * (len(surfaces) - 1)
+            strip = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, size)
+            ctx = cairo.Context(strip)
+            x = 0
+            for surface in surfaces:
+                ctx.set_source_surface(surface, x, 0)
+                ctx.paint()
+                x += surface.get_width() + gap
+            strip.flush()
+            cached.append((width, size, surface_to_argb(strip)))
         if len(_pixmap_cache) > 64:
             _pixmap_cache.clear()
         _pixmap_cache[key] = cached

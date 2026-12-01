@@ -58,13 +58,13 @@ DEFAULTS = {
     "colorMetric": METRIC_SESSION,
     "transparency": 0.65,
     "opaqueBackground": False,
-    "defaultAccountID": "",
     "extraConfigDirs": [],
     "codexHome": "",
     "enabledProviders": ["claude", "codex", "copilot"],
     "providerOrder": ["claude", "codex", "copilot"],
-    "iconProviders": ["claude", "codex", "copilot"],
-    "iconMode": "average",
+    # Providers drawn in the tray, one glyph each, in providerOrder. None
+    # checked: a single bolt for the average of every enabled provider.
+    "iconProviders": [],
     "refreshInterval": 120.0,
     "showPercentInMenuBar": False,
     # "under" fits any tray; "beside" needs one that keeps wide icons.
@@ -147,7 +147,6 @@ class Settings(object):
     enabled_providers = _field("enabledProviders")
     provider_order = _field("providerOrder")
     icon_providers = _field("iconProviders")
-    icon_mode = _field("iconMode")
 
     # -- persistence -------------------------------------------------------
 
@@ -177,15 +176,19 @@ class Settings(object):
                     self._values[key] = value
         if self._values["colorMetric"] not in dict(COLOR_METRICS):
             self._values["colorMetric"] = METRIC_SESSION
-        # Providers added since this file was written start out enabled.
+        known = DEFAULTS["providerOrder"]
+        self._values["iconProviders"] = [k for k in self._values["iconProviders"] if k in known]
+        if "iconMode" in stored:
+            self._values["iconProviders"] = _legacy_icon_providers(stored, self._values)
+        # Providers added since this file was written start out enabled, but
+        # not in the tray: a new glyph would widen the icon unasked.
         order = self._values["providerOrder"]
-        for kind in DEFAULTS["providerOrder"]:
+        for kind in known:
             if kind in order:
                 continue
             order.append(kind)
-            for key in ("enabledProviders", "iconProviders"):
-                if key in stored and kind not in self._values[key]:
-                    self._values[key].append(kind)
+            if "enabledProviders" in stored and kind not in self._values["enabledProviders"]:
+                self._values["enabledProviders"].append(kind)
 
     def save(self):
         ensure_dir(CONFIG_DIR)
@@ -217,7 +220,6 @@ class Settings(object):
     color_metric = _field("colorMetric")
     transparency = _field("transparency")
     opaque_background = _field("opaqueBackground")
-    default_account_id = _field("defaultAccountID")
     extra_config_dirs = _field("extraConfigDirs")
     refresh_interval = _field("refreshInterval")
     show_percent_in_menu_bar = _field("showPercentInMenuBar")
@@ -279,6 +281,21 @@ class Settings(object):
                 os.remove(AUTOSTART_FILE)
             except OSError:
                 pass
+
+
+def _legacy_icon_providers(stored, values):
+    """Before 0.4.6 the tray showed one thing, picked by ``iconMode``: keep
+    that look. "single" becomes that provider alone; "average" and "highest"
+    become the bolt (nothing checked)."""
+    if stored.get("iconMode") != "single":
+        return []
+    known = DEFAULTS["providerOrder"]
+    chosen = stored.get("defaultAccountID")
+    kind = chosen.split(":", 1)[0] if isinstance(chosen, str) else ""
+    if kind not in known:
+        enabled = [k for k in values["providerOrder"] if k in values["enabledProviders"] and k in known]
+        kind = enabled[0] if enabled else known[0]
+    return [kind]
 
 
 def color_metric_label(metric):

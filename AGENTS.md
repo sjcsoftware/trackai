@@ -169,6 +169,17 @@ only if Google exposes a quota endpoint that a consumer token can actually call.
    digits in equal slots so only the digit count changes the width); it needs a
    host that scales pixmaps by height, which stock eww 0.6 does not (it
    squares every pixmap). XEmbed always uses "under".
+   **What the tray shows is `iconProviders`** ("Show in tray"): one glyph per
+   checked provider, each coloured by its own reading, left to right in
+   `providerOrder`, composed into one pixmap per height with a gap between
+   (`status_icon.strip_pixmaps`); with "Show percentage" each glyph carries its
+   own number, beside or under it. More than one checked is a wide pixmap, so
+   it needs the same height-scaling host as "beside". None checked shows the
+   bolt for the average of every enabled provider (the default). XEmbed holds
+   one square icon: the provider's mark with one checked, else the bolt for
+   the average of the checked ones. A pre-0.4.6 `iconMode` is migrated once
+   on load ("single" → that provider alone, "average"/"highest" → the bolt),
+   and providers added later are not put in the tray unasked.
 9. **The panel is an override-redirect popup on X11** with a pointer+keyboard
    seat grab: only Escape or an outside click closes it. Placement uses the
    rect of the top-level window under the click (the bar), because i3 and many

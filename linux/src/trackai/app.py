@@ -128,25 +128,37 @@ class TrayApp(object):
 
     # -- icon --------------------------------------------------------------
 
+    def _color_name(self, percent):
+        return self.settings.usage_color_name(percent) if percent is not None else "gray"
+
     def _update_tray(self):
+        items = self.state.tray_items()
         percent = self.state.icon_percent()
-        state = self.settings.usage_color_name(percent) if percent is not None else "gray"
-        kind = self.state.icon_kind()
         # Drawn into the icon rather than sent as an SNI label: most hosts
         # (eww, KDE, waybar, XEmbed) never show labels.
-        show = self.settings.show_percent_in_menu_bar and percent is not None
+        show = self.settings.show_percent_in_menu_bar
         beside = self.settings.percent_placement == "beside"
-        self.item.set_icon(status_icon.pixmaps(
-            state, kind, percent,
-            status_icon.percent_text(percent, sign=beside) if show else None, beside))
-        # The XEmbed tray only holds square icons, so it always puts it under.
-        text = status_icon.percent_text(percent) if show else None
+
+        def text(value, sign):
+            return status_icon.percent_text(value, sign) if show and value is not None else None
+
+        # One glyph per chosen provider, in the Providers order; with none
+        # chosen, the bolt for the average.
+        segments = [(self._color_name(value), kind, value, text(value, beside)) for kind, value in items]
+        if not segments:
+            segments = [(self._color_name(percent), None, percent, text(percent, beside))]
+        self.item.set_icon(status_icon.strip_pixmaps(segments, beside))
 
         if self._xembed is not None:
+            # The XEmbed tray only holds one square icon: the provider's mark
+            # with one chosen, else the bolt for the average, number under it.
+            kind = self.state.icon_kind()
+            state = self._color_name(percent)
+            label = text(percent, False)
             level = None if kind else int(round((percent or 0) / 5.0)) * 5
-            appearance = (state, kind, level, text, self._xembed_size)
+            appearance = (state, kind, level, label, self._xembed_size)
             if appearance != self._appearance:
-                pixbuf = status_icon.pixbuf(self._xembed_size, state, kind, level, text)
+                pixbuf = status_icon.pixbuf(self._xembed_size, state, kind, level, label)
                 if pixbuf is not None:
                     self._xembed.set_from_pixbuf(pixbuf)
                 else:
@@ -159,8 +171,6 @@ class TrayApp(object):
         self._update_tray()
         if self.panel.get_visible():
             self.panel.rebuild()
-        if self.settings_window is not None:
-            self.settings_window.refresh_accounts()
 
     def _on_settings_changed(self):
         self._update_tray()

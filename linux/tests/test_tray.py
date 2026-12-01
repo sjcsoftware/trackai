@@ -92,6 +92,54 @@ class PixmapTests(unittest.TestCase):
         # The square layout is kept without text.
         self.assertTrue(all(w == h for w, h, _ in self.icon.pixmaps("orange", "claude", 64, None, beside=True)))
 
+    def test_strip_draws_each_provider_side_by_side(self):
+        one = self.icon.pixmaps("green", "claude", 20)
+        self.assertIs(self.icon.strip_pixmaps([("green", "claude", 20, None)]), one)
+        self.assertEqual(self.icon.strip_pixmaps([]), [])
+        three = [("green", "claude", 20, None), ("red", "codex", 90, None), ("gray", "copilot", None, None)]
+        maps = self.icon.strip_pixmaps(three)
+        self.assertEqual([m[1] for m in maps], list(self.icon.PIXMAP_SIZES))
+        for width, height, data in maps:
+            gap = int(round(height * self.icon.SEGMENT_GAP))
+            self.assertEqual(width, 3 * height + 2 * gap)
+            self.assertEqual(len(data), width * height * 4)
+        self.assertIs(self.icon.strip_pixmaps(list(three)), maps)
+        # Each glyph keeps its own colour, in the order given.
+        width, height, data = maps[-1]
+        gap = int(round(height * self.icon.SEGMENT_GAP))
+
+        def colours(x0, x1):
+            found = set()
+            for row in range(height):
+                for col in range(x0, x1):
+                    i = (row * width + col) * 4
+                    if data[i] == 255:
+                        found.add(tuple(data[i + 1:i + 4]))
+            return found
+        rgb = lambda name: tuple(int(round(c * 255)) for c in self.icon.STATE_COLORS[name])
+        for index, state in enumerate(("green", "red", "gray")):
+            x0 = index * (height + gap)
+            seen = colours(x0, x0 + height)
+            self.assertTrue(seen)
+            self.assertTrue(all(max(abs(a - b) for a, b in zip(c, rgb(state))) <= 1 for c in seen), state)
+        # Swapping two providers changes the picture.
+        swapped = self.icon.strip_pixmaps([three[1], three[0], three[2]])
+        self.assertNotEqual(maps[-1][2], swapped[-1][2])
+
+    def test_strip_with_percentages_beside_each_glyph(self):
+        segments = [("green", "claude", 20, "20%"), ("orange", "codex", 64, "64%"), ("gray", "copilot", None, None)]
+        maps = self.icon.strip_pixmaps(segments, beside=True)
+        for width, height, data in maps:
+            gap = int(round(height * self.icon.SEGMENT_GAP))
+            expected = (self.icon.beside_width(height, "20%") + self.icon.beside_width(height, "64%")
+                        + height + 2 * gap)
+            self.assertEqual(width, expected)
+            self.assertEqual(len(data), width * height * 4)
+        # "Under" keeps every segment square, with the number below its glyph.
+        under = [("green", "claude", 20, "20"), ("orange", "codex", 64, "64")]
+        for width, height, _ in self.icon.strip_pixmaps(under):
+            self.assertEqual(width, 2 * height + int(round(height * self.icon.SEGMENT_GAP)))
+
     def test_percent_text(self):
         self.assertEqual(self.icon.percent_text(64.2, sign=True), "64%")
         self.assertEqual(self.icon.percent_text(7.4), "7")

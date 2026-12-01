@@ -91,6 +91,7 @@ In **Settings** you can:
 
 - turn Claude Code, Codex or Copilot on and off, and change their order
 - choose what the icon follows: the session (Copilot: monthly) or weekly limit of one provider (Copilot's AI-credit plans have no weekly limit, so they use the monthly one), or the average or highest across them
+- on Linux, choose which providers the tray shows: each gets its own logo and colour (and percentage, if you turn it on), side by side in the provider order; with none chosen, one bolt shows the average
 - set when the icon turns orange and red (50% and 80% by default)
 - adjust the panel's transparency, the refresh interval, and launch at login
 - add a second Claude account by pointing trackai at its config folder
