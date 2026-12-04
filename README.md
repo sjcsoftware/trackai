@@ -40,14 +40,14 @@
 ## Features
 
 - **All your tools in one panel.** Claude Code, Codex and GitHub Copilot CLI side by side, with each plan's 5-hour, weekly or monthly limits and when they reset.
-- **Read it at a glance.** The menu bar icon fills up and turns green, orange, then red as you use your limits. Follow a single provider and it shows that provider's logo instead.
+- **Read it at a glance.** The menu bar icon fills up and turns green, orange, then red as you use your limits. Pick the providers to show and each gets its own logo, side by side.
 - **Overview or detail.** **Overview** shows your limits. **Detailed** adds token counts, estimated cost, and a per-model breakdown.
 - **Nothing to set up.** trackai reads the logins Claude Code, Codex and Copilot already keep on your computer.
 - **Fits your desktop.** On Linux it follows your theme's colours and opens right under the tray icon, including in tiling window managers like i3.
 
 <p align="center">
-  <img src="screenshots/settings.png" alt="Settings: provider order, what the icon follows, colour thresholds" width="460"><br>
-  <sub>Choose what the icon follows and when it turns orange or red.</sub>
+  <img src="screenshots/settings.png" alt="Settings: provider order, which providers the menu bar shows, colour thresholds" width="460"><br>
+  <sub>Choose which providers the icon shows and when they turn orange or red.</sub>
 </p>
 
 ## Requirements
@@ -90,7 +90,8 @@ trackai update
 In **Settings** you can:
 
 - turn Claude Code, Codex or Copilot on and off, and change their order
-- choose what the icon follows: the session (Copilot: monthly) or weekly limit of one provider (Copilot's AI-credit plans have no weekly limit, so they use the monthly one), or the average or highest across them
+- choose which providers the icon shows: each gets its own logo and colour (and percentage, if you turn it on), side by side in the provider order; with none chosen, one bolt shows the average
+- choose what the colour follows: the session (Copilot: monthly) or weekly limit (Copilot's AI-credit plans have no weekly limit, so they use the monthly one)
 - set when the icon turns orange and red (50% and 80% by default)
 - adjust the panel's transparency, the refresh interval, and launch at login
 - add a second Claude account by pointing trackai at its config folder

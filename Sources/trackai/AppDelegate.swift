@@ -59,11 +59,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = StatusIcon.bolt(percent: nil, color: .systemGray)
-            button.imagePosition = .imageLeft
             button.action = #selector(togglePanel)
             button.target = self
         }
+        updateIcon()
 
         // Re-render the icon whenever data or settings change.
         for publisher in [state.objectWillChange.eraseToAnyPublisher(),
@@ -82,15 +81,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateIcon() {
         guard let button = statusItem?.button else { return }
         let settings = Settings.shared
-        let percent = state.menuBarPercent
-        let color = percent.map { settings.usageNSColor(percent: $0) } ?? .systemGray
-        button.image = StatusIcon.image(percent: percent, color: color, glyph: state.menuBarProviderGlyph)
-        if settings.showPercentInMenuBar, let percent {
-            button.title = String(format: " %.0f%%", percent)
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        } else {
-            button.title = ""
+        func color(_ percent: Double?) -> NSColor {
+            percent.map { settings.usageNSColor(percent: $0) } ?? .systemGray
         }
+        // One mark per chosen provider, in the provider order; with none
+        // chosen, the bolt for the average of every enabled provider.
+        var segments = state.menuBarItems.map {
+            StatusIcon.Segment(glyph: $0.kind, percent: $0.percent, color: color($0.percent))
+        }
+        if segments.isEmpty {
+            let percent = state.menuBarPercent
+            segments = [StatusIcon.Segment(glyph: nil, percent: percent, color: color(percent))]
+        }
+        button.attributedTitle = StatusIcon.title(segments, showPercent: settings.showPercentInMenuBar)
         resizePanel()
     }
 

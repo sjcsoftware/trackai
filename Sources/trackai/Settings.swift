@@ -26,23 +26,6 @@ enum UsageMetric: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-/// How the menu bar percentage is derived from the configured providers.
-enum MenuBarMode: String, CaseIterable, Identifiable, Codable {
-    case average
-    case single
-    case highest
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .average: return "Average of selected providers"
-        case .highest: return "Highest of selected providers"
-        case .single: return "One provider"
-        }
-    }
-}
-
 /// Reads a value on the main thread. Provider scans run on a utility queue but
 /// need settings that only the UI mutates, and blocking there is safe because
 /// nothing on main ever waits for a scan.
@@ -63,13 +46,11 @@ final class Settings: ObservableObject {
     }
 
     // Menu bar
-    @Published var menuBarMode: MenuBarMode { didSet { d.set(menuBarMode.rawValue, forKey: "menuBarMode") } }
     @Published var menuBarMetric: UsageMetric { didSet { d.set(menuBarMetric.rawValue, forKey: "menuBarMetric") } }
-    @Published var menuBarProviders: Set<ProviderKind> {
-        didSet { d.set(menuBarProviders.map(\.rawValue).sorted(), forKey: "menuBarProviders") }
-    }
-    @Published var menuBarSingleProvider: ProviderKind {
-        didSet { d.set(menuBarSingleProvider.rawValue, forKey: "menuBarSingleProvider") }
+    /// Providers drawn in the menu bar, one mark each, left to right in
+    /// `providerOrder`. None: one bolt for the average of every enabled provider.
+    @Published var menuBarIcons: Set<ProviderKind> {
+        didSet { d.set(menuBarIcons.map(\.rawValue).sorted(), forKey: "menuBarIcons") }
     }
     @Published var showPercentInMenuBar: Bool { didSet { d.set(showPercentInMenuBar, forKey: "showPercentInMenuBar") } }
 
@@ -122,12 +103,20 @@ final class Settings: ObservableObject {
             return selection
         }
 
-        enabledProviders = storedSelection("enabledProviders")
+        let enabled = storedSelection("enabledProviders")
+        enabledProviders = enabled
 
-        menuBarMode = MenuBarMode(rawValue: d.string(forKey: "menuBarMode") ?? "") ?? .average
         menuBarMetric = UsageMetric(rawValue: d.string(forKey: "menuBarMetric") ?? "") ?? .session
-        menuBarProviders = storedSelection("menuBarProviders")
-        menuBarSingleProvider = ProviderKind(rawValue: d.string(forKey: "menuBarSingleProvider") ?? "") ?? .claude
+        // Providers added later are not put in the menu bar unasked: a new
+        // mark would widen the item.
+        if let stored = defaults.stringArray(forKey: "menuBarIcons") {
+            menuBarIcons = Set(stored.compactMap(ProviderKind.init(rawValue:)))
+        } else {
+            let icons = Self.legacyMenuBarIcons(defaults, enabled: enabled)
+            menuBarIcons = icons
+            defaults.set(icons.map(\.rawValue).sorted(), forKey: "menuBarIcons")
+            for key in ["menuBarMode", "menuBarProviders", "menuBarSingleProvider"] { defaults.removeObject(forKey: key) }
+        }
         showPercentInMenuBar = d.object(forKey: "showPercentInMenuBar") as? Bool ?? true
 
         warnThreshold = d.object(forKey: "warnThreshold") as? Double ?? 50
@@ -144,9 +133,27 @@ final class Settings: ObservableObject {
         claudeSkipKeychainPrompt = d.object(forKey: "claudeSkipKeychainPrompt") as? Bool ?? true
     }
 
+    /// Before 0.5.2 the menu bar showed one thing, picked by `menuBarMode`;
+    /// keep that look. "single" becomes that provider alone; "average" and
+    /// "highest" become the bolt, unless only one provider was ticked, which
+    /// already showed that provider's mark.
+    private static func legacyMenuBarIcons(_ d: UserDefaults, enabled: Set<ProviderKind>) -> Set<ProviderKind> {
+        if d.string(forKey: "menuBarMode") == "single" {
+            return [ProviderKind(rawValue: d.string(forKey: "menuBarSingleProvider") ?? "") ?? .claude]
+        }
+        guard let stored = d.stringArray(forKey: "menuBarProviders") else { return [] }
+        let ticked = Set(stored.compactMap(ProviderKind.init(rawValue:))).intersection(enabled)
+        return ticked.count == 1 ? ticked : []
+    }
+
     /// The providers whose boxes are shown, in the user's order.
     var visibleProviders: [ProviderKind] {
         providerOrder.filter { enabledProviders.contains($0) }
+    }
+
+    /// The providers drawn in the menu bar, left to right.
+    var menuBarProviders: [ProviderKind] {
+        visibleProviders.filter { menuBarIcons.contains($0) }
     }
 
     /// Red never sits below orange, however the user drags the two sliders.

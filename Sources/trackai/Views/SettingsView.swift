@@ -71,30 +71,28 @@ struct SettingsView: View {
 
     private var menuBarSection: some View {
         Section {
-            Picker("Follows", selection: $settings.menuBarMode) {
-                ForEach(MenuBarMode.allCases) { Text($0.label).tag($0) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Show in menu bar").font(.system(size: 11)).foregroundStyle(.secondary)
+                ForEach(settings.providerOrder) { kind in
+                    Toggle(isOn: Binding(
+                        get: { settings.menuBarIcons.contains(kind) },
+                        set: { on in
+                            if on { settings.menuBarIcons.insert(kind) }
+                            else { settings.menuBarIcons.remove(kind) }
+                        })) {
+                        HStack(spacing: 6) {
+                            ProviderMarkView(kind: kind, size: 13)
+                            Text(kind.displayName)
+                        }
+                    }
+                    // A disabled provider has no data to draw.
+                    .disabled(!settings.enabledProviders.contains(kind))
+                }
             }
             Picker("Metric", selection: $settings.menuBarMetric) {
                 ForEach(UsageMetric.allCases) { Text($0.label).tag($0) }
             }
-            if settings.menuBarMode == .single {
-                Picker("Provider", selection: $settings.menuBarSingleProvider) {
-                    ForEach(ProviderKind.allCases) { Text($0.displayName).tag($0) }
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Include").font(.system(size: 11)).foregroundStyle(.secondary)
-                    ForEach(ProviderKind.allCases) { kind in
-                        Toggle(kind.displayName, isOn: Binding(
-                            get: { settings.menuBarProviders.contains(kind) },
-                            set: { on in
-                                if on { settings.menuBarProviders.insert(kind) }
-                                else { settings.menuBarProviders.remove(kind) }
-                            }))
-                    }
-                }
-            }
-            Toggle("Show percentage next to the icon", isOn: $settings.showPercentInMenuBar)
+            Toggle("Show percentage next to each icon", isOn: $settings.showPercentInMenuBar)
             Text(menuBarExplanation)
                 .font(.system(size: 10)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -109,11 +107,10 @@ struct SettingsView: View {
         case .weekly: metric = "your plan's weekly window (local 7-day usage when a provider has no weekly limit; Copilot's AI-credit plans use their monthly limit)"
         case .session: metric = "your plan's rolling 5-hour window (Copilot: its monthly limit)"
         }
-        switch settings.menuBarMode {
-        case .average: return "The icon shows the average across the ticked providers of \(metric)."
-        case .highest: return "The icon shows whichever ticked provider is highest, using \(metric)."
-        case .single: return "The icon shows \(settings.menuBarSingleProvider.displayName) only, using \(metric)."
+        if settings.menuBarProviders.isEmpty {
+            return "With none ticked, one bolt shows the average across the enabled providers of \(metric)."
         }
+        return "Each ticked provider gets its own logo and colour, in the provider order above, using \(metric)."
     }
 
     // MARK: 3. Colour thresholds

@@ -14,7 +14,7 @@ Sources/trackai/
   AppDelegate.swift           status item, borderless NSPanel, settings window
   AppState.swift              refresh loop, snapshots keyed by ProviderKind, menu bar maths
   Settings.swift              UserDefaults-backed prefs + onMain() helper
-  StatusIcon.swift            menu bar bolt meter / provider glyph
+  StatusIcon.swift            menu bar bolt meter / provider glyphs, side by side
   ProviderMark.swift          official provider marks as SVG outlines (no image assets)
   Formatting.swift            token/USD/relative-time strings, ISO date parsing
   Providers/
@@ -102,6 +102,18 @@ dist/trackai-linux.tar.gz     Linux payload; installer selects by uname
     allowance. There is no Daily row and no "daily" icon metric; a stored
     `menuBarMetric`/`colorMetric` of `"daily"` falls back to the session limit.
     Today's token count stays a plain local stat on the detailed page.
+15. **The menu bar shows `menuBarIcons`** ("Show in menu bar"): one mark per
+    ticked, enabled provider, each coloured by its own reading (gray until it
+    has one), left to right in `providerOrder`, with its own percentage when
+    "Show percentage" is on. It is one status item whose `attributedTitle`
+    holds the marks as text attachments (`StatusIcon.title`), so the panel
+    still anchors to a single button. None ticked shows the bolt for the
+    average of every enabled provider (the default); `menuBarPercent` is that
+    average, or the ticked providers' average, for the panel header. A
+    pre-0.5.2 `menuBarMode` is migrated once ("single" → that provider alone,
+    "average"/"highest" → the bolt, or the one provider if only one was
+    ticked) and its keys removed; providers added later are not put in the
+    menu bar unasked. Linux mirrors this with `iconProviders` ("Show in tray").
 
 ## Data formats relied on
 

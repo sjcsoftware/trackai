@@ -1,6 +1,42 @@
 import AppKit
 
 enum StatusIcon {
+    /// One mark in the menu bar: a provider's logo, or the bolt (`glyph` nil).
+    struct Segment {
+        var glyph: ProviderKind?
+        var percent: Double?
+        var color: NSColor
+    }
+
+    /// Space between two segments.
+    static let segmentGap: CGFloat = 7
+
+    /// The menu bar item's content: each segment's mark, coloured by its own
+    /// reading, followed by its percentage when `showPercent`, left to right.
+    /// Built as one attributed title so the item stays a single button that
+    /// the panel anchors to.
+    static func title(_ segments: [Segment], showPercent: Bool, size: CGFloat = 18) -> NSAttributedString {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        let out = NSMutableAttributedString()
+        func attach(_ image: NSImage) {
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            // Centre the mark on the digits' cap height.
+            attachment.bounds = NSRect(x: 0, y: ((font.capHeight - image.size.height) / 2).rounded(),
+                                       width: image.size.width, height: image.size.height)
+            out.append(NSAttributedString(attachment: attachment))
+        }
+        for (index, segment) in segments.enumerated() {
+            if index > 0 { attach(NSImage(size: NSSize(width: segmentGap, height: 1))) }
+            attach(image(percent: segment.percent, color: segment.color, glyph: segment.glyph, size: size))
+            if showPercent, let percent = segment.percent {
+                out.append(NSAttributedString(string: String(format: " %.0f%%", percent),
+                                              attributes: [.font: font]))
+            }
+        }
+        return out
+    }
+
     /// The menu bar glyph: one provider's own mark when a single provider drives
     /// the icon, otherwise the aggregate bolt.
     static func image(percent: Double?, color: NSColor, glyph: ProviderKind?, size: CGFloat = 18) -> NSImage {

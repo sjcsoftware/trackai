@@ -30,29 +30,21 @@ final class AppState: ObservableObject {
         Settings.shared.visibleProviders.compactMap { snapshots[$0] }
     }
 
-    /// The percentage the menu bar icon reports, per the configured source.
-    var menuBarPercent: Double? {
+    /// What the menu bar draws, left to right: each chosen provider's mark
+    /// with its own reading (nil until it has one). Empty means the bolt.
+    var menuBarItems: [(kind: ProviderKind, percent: Double?)] {
         let settings = Settings.shared
-        let metric = settings.menuBarMetric
-        switch settings.menuBarMode {
-        case .single:
-            return snapshots[settings.menuBarSingleProvider]?.percent(for: metric)
-        case .average, .highest:
-            let values = settings.visibleProviders
-                .filter { settings.menuBarProviders.contains($0) }
-                .compactMap { snapshots[$0]?.percent(for: metric) }
-            guard !values.isEmpty else { return nil }
-            if settings.menuBarMode == .highest { return values.max() }
-            return values.reduce(0, +) / Double(values.count)
-        }
+        return settings.menuBarProviders.map { ($0, snapshots[$0]?.percent(for: settings.menuBarMetric)) }
     }
 
-    /// The provider glyph to draw in the menu bar, when a single one drives it.
-    var menuBarProviderGlyph: ProviderKind? {
+    /// One reading for the bolt and the panel header: the average of the
+    /// providers in the menu bar, or of every enabled one when none is chosen.
+    var menuBarPercent: Double? {
         let settings = Settings.shared
-        if settings.menuBarMode == .single { return settings.menuBarSingleProvider }
-        let sources = settings.visibleProviders.filter { settings.menuBarProviders.contains($0) }
-        return sources.count == 1 ? sources[0] : nil
+        let sources = settings.menuBarProviders.isEmpty ? settings.visibleProviders : settings.menuBarProviders
+        let values = sources.compactMap { snapshots[$0]?.percent(for: settings.menuBarMetric) }
+        guard !values.isEmpty else { return nil }
+        return values.reduce(0, +) / Double(values.count)
     }
 
     func refresh(force: Bool = false, completion: (() -> Void)? = nil) {
