@@ -1,13 +1,20 @@
-"""Read Codex auth metadata and rollout logs without any network requests."""
+"""Read Codex auth metadata, rollout logs and live limits. trackai itself
+makes no network request for Codex: the live limits come from the Codex CLI
+(`codex app-server`), which reads and renews its own login."""
 import base64
 import json
 import math
 import os
+import selectors
+import subprocess
+import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import __version__, cli_tool
 from .transcripts import TranscriptScanner, UsageEntry, parse_iso8601, _int
-from .usage_api import ApiUsage, LimitInfo
+from .usage_api import ApiUsage, LimitInfo, UsageAPIError
 
 
 def codex_home(override=""):
@@ -37,9 +44,16 @@ def read_account(home):
             auth = {}
         if not claims and not obj.get("OPENAI_API_KEY") and not tokens.get("account_id"):
             return None
+        # Signed in with ChatGPT rather than an API key, so the account has
+        # plan rate limits that `codex app-server` can read.
+        chatgpt = bool(claims) or any(isinstance(tokens.get(k), str) and tokens[k]
+                                      for k in ("access_token", "refresh_token"))
+        account_id = auth.get("chatgpt_account_id") or tokens.get("account_id")
         # JWT expiry does not invalidate the CLI login: Codex renews it.
         return {"email": claims.get("email"),
-                "plan": auth.get("chatgpt_plan_type") or obj.get("auth_mode")}
+                "plan": auth.get("chatgpt_plan_type") or obj.get("auth_mode"),
+                "account_id": account_id if isinstance(account_id, str) else None,
+                "chatgpt": chatgpt}
     except (OSError, ValueError):
         return None
 
@@ -56,6 +70,15 @@ def _number(value):
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else 0.0
 
 
+def _window_name(kind, minutes):
+    """Codex names its windows only by length, so derive a label from the minutes."""
+    if not minutes:
+        return "Session" if kind == "session" else "Weekly"
+    return ("Limit ({}m)".format(minutes) if minutes < 60 else
+            "Session ({}h)".format(minutes // 60) if minutes < 1440 else
+            "Weekly" if minutes == 10080 else "Limit ({}d)".format(minutes // 1440))
+
+
 def parse_limits(raw, observed):
     if not isinstance(raw, dict) or observed is None:
         return None
@@ -64,12 +87,7 @@ def parse_limits(raw, observed):
         window = raw.get(key)
         if not isinstance(window, dict):
             continue
-        minutes = _int(window.get("window_minutes"))
-        name = "Session" if kind == "session" else "Weekly"
-        if minutes:
-            name = ("Limit ({}m)".format(minutes) if minutes < 60 else
-                    "Session ({}h)".format(minutes // 60) if minutes < 1440 else
-                    "Weekly" if minutes == 10080 else "Limit ({}d)".format(minutes // 1440))
+        name = _window_name(kind, _int(window.get("window_minutes")))
         reset = None
         try:
             if isinstance(window.get("resets_at"), (int, float)):
@@ -83,6 +101,107 @@ def parse_limits(raw, observed):
     if not limits:
         return None
     return ApiUsage(limits, None, observed), raw.get("plan_type")
+
+
+def parse_app_server_limits(result, now=None):
+    """`account/rateLimits/read`'s result: `rateLimits.{primary,secondary}`
+    carry `usedPercent`, `windowDurationMins` and `resetsAt` (epoch seconds)."""
+    snapshot = result.get("rateLimits") if isinstance(result, dict) else None
+    if not isinstance(snapshot, dict):
+        return None
+    limits = []
+    for key, kind in (("primary", "session"), ("secondary", "weekly")):
+        window = snapshot.get(key)
+        if not isinstance(window, dict):
+            continue
+        reset = None
+        try:
+            if isinstance(window.get("resetsAt"), (int, float)) and not isinstance(window["resetsAt"], bool):
+                reset = datetime.fromtimestamp(window["resetsAt"], timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            pass
+        limits.append(LimitInfo(kind, kind, max(0, _number(window.get("usedPercent"))), reset,
+                                display_name=_window_name(kind, _int(window.get("windowDurationMins")))))
+    if not limits:
+        return None
+    plan = snapshot.get("planType")
+    credits = snapshot.get("credits")
+    detail = None
+    if isinstance(credits, dict) and credits.get("hasCredits") is True and isinstance(credits.get("balance"), str):
+        detail = "credits " + credits["balance"]
+    return ApiUsage(limits, None, now or datetime.now(timezone.utc),
+                    plan=plan if isinstance(plan, str) and plan != "unknown" else None, plan_detail=detail)
+
+
+def read_rate_limits(home, timeout=15.0):
+    """Ask `codex app-server` (the stdio JSON-RPC protocol Codex's IDE
+    extension uses) for the account's live limits. Codex loads, and when stale
+    renews, its own login; no thread is started, so nothing reaches the
+    rollout logs. Raises UsageAPIError. Blocking; call off the UI thread."""
+    codex = cli_tool.find("codex")
+    if codex is None:
+        raise UsageAPIError("tool", message="Codex's `codex` command was not found")
+    env = cli_tool.environment(codex, {"CODEX_HOME": str(home)})
+    try:
+        proc = cli_tool.spawn(codex, ["app-server"], env, tempfile.gettempdir(), stdin=subprocess.PIPE)
+    except OSError as err:
+        raise UsageAPIError("tool", message="Couldn't start Codex: {}".format(err))
+    try:
+        return _exchange(proc, time.monotonic() + timeout)
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        cli_tool.stop(proc)
+        proc.stdout.close()
+
+
+def _exchange(proc, deadline):
+    def send(message):
+        try:
+            proc.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+        except OSError:
+            raise UsageAPIError("tool", message="Codex quit before answering")
+
+    send({"id": 1, "method": "initialize",
+          "params": {"clientInfo": {"name": "trackai", "title": "trackai", "version": __version__}}})
+    buffer = b""
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise UsageAPIError("tool", message="Codex did not answer")
+            if not selector.select(min(0.5, left)):
+                continue
+            data = os.read(proc.stdout.fileno(), 65536)
+            if not data:
+                raise UsageAPIError("tool", message="Codex closed the connection")
+            buffer += data
+            *lines, buffer = buffer.split(b"\n")
+            for line in lines:
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                # Notifications and the server's own requests carry a method;
+                # only responses to our requests matter.
+                if not isinstance(message, dict) or "method" in message:
+                    continue
+                if isinstance(message.get("error"), dict):
+                    text = message["error"].get("message")
+                    raise UsageAPIError("tool", message=text if isinstance(text, str) and text
+                                        else "Codex could not read the limits")
+                if message.get("id") == 1:
+                    send({"method": "initialized"})
+                    send({"id": 2, "method": "account/rateLimits/read"})
+                elif message.get("id") == 2:
+                    usage = parse_app_server_limits(message.get("result"))
+                    if usage is None:
+                        raise UsageAPIError("bad_response")
+                    return usage
 
 
 class CodexSessionScanner:

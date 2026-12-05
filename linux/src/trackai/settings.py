@@ -70,6 +70,12 @@ DEFAULTS = {
     # "under" fits any tray; "beside" needs one that keeps wide icons.
     "percentPlacement": "under",
     "launchAtLogin": False,
+    # When Claude Code's login expires, have Claude Code renew it
+    # (`claude -p /usage`, a local command) instead of waiting to be opened.
+    "claudeRenewLogin": True,
+    # Ask `codex app-server` for the current limits instead of waiting for the
+    # next Codex session to log them.
+    "codexLiveLimits": True,
 }
 
 
@@ -147,6 +153,8 @@ class Settings(object):
     enabled_providers = _field("enabledProviders")
     provider_order = _field("providerOrder")
     icon_providers = _field("iconProviders")
+    claude_renew_login = _field("claudeRenewLogin")
+    codex_live_limits = _field("codexLiveLimits")
 
     # -- persistence -------------------------------------------------------
 

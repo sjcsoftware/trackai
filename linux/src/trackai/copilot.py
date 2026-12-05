@@ -20,6 +20,7 @@ from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import cli_tool
 from .transcripts import TranscriptScanner, UsageEntry, parse_iso8601, _int
 from .usage_api import ApiUsage, LimitInfo, UsageAPIError
 
@@ -91,12 +92,9 @@ def _libsecret(attrs):
 
 def _gh_token(host):
     hostname = re.sub(r"^https?://", "", host).strip("/")
-    try:
-        proc = subprocess.run(["gh", "auth", "token", "--hostname", hostname], stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    token = proc.stdout.decode("utf-8", "replace").strip() if proc.returncode == 0 else ""
+    gh = cli_tool.find("gh")
+    result = cli_tool.run(gh, ["auth", "token", "--hostname", hostname], timeout=10) if gh else None
+    token = result[1].decode("utf-8", "replace").strip() if result and result[0] == 0 else ""
     return token or None
 
 

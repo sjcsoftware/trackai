@@ -92,7 +92,7 @@ branch.
 | --- | --- | --- | --- |
 | Login | `~/.claude/.credentials.json`, Keychain (macOS, via `security`) or `secret-tool` (Linux) | `~/.codex/auth.json` | `lastLoggedInUser` in `~/.copilot/config.json`; token from `COPILOT_GITHUB_TOKEN`, the Secret Service (`copilot-cli`), the config's plaintext fallback, or `gh auth token` |
 | Tokens | `~/.claude/projects/**/*.jsonl` | `~/.codex/sessions/**/*.jsonl` | `session.usage_record` events in `~/.copilot/session-state/*/events.jsonl` |
-| Plan limits | Anthropic's OAuth usage endpoint (5-minute floor, 429 back-off) | `rate_limits` snapshots in the rollout logs (no network) | GitHub's `copilot_internal/user` (same floors and back-off; falls back to Copilot's own cache, labelled) |
+| Plan limits | Anthropic's OAuth usage endpoint (5-minute floor, 429 back-off); when the login has expired, `claude -p /usage` lets Claude Code renew it | `codex app-server`'s `account/rateLimits/read` (5-minute floor), else `rate_limits` snapshots in the rollout logs; trackai never calls OpenAI | GitHub's `copilot_internal/user` (same floors and back-off; falls back to Copilot's own cache, labelled) |
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are respected. Claude and
 Codex costs use API prices and are estimates; Copilot costs are the AI credits

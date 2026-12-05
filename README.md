@@ -43,6 +43,7 @@
 - **Read it at a glance.** The menu bar icon fills up and turns green, orange, then red as you use your limits. Follow a single provider and it shows that provider's logo instead.
 - **Overview or detail.** **Overview** shows your limits. **Detailed** adds token counts, estimated cost, and a per-model breakdown.
 - **Nothing to set up.** trackai reads the logins Claude Code, Codex and Copilot already keep on your computer.
+- **Current without opening anything.** Your limits stay up to date even if you haven't run `claude` or `codex` for days: trackai asks Codex for its live limits and lets Claude Code renew its own login when it expires.
 - **Fits your desktop.** On Linux it follows your theme's colours and opens right under the tray icon, including in tiling window managers like i3.
 
 <p align="center">
@@ -95,6 +96,7 @@ In **Settings** you can:
 - set when the icon turns orange and red (50% and 80% by default)
 - adjust the panel's transparency, the refresh interval, and launch at login
 - add a second Claude account by pointing trackai at its config folder
+- turn off renewing Claude Code's login or reading Codex's live limits (both on by default)
 
 ## Commands
 
@@ -112,8 +114,8 @@ In **Settings** you can:
 
 - **No icon on GNOME.** Install `gnome-shell-extension-appindicator`, then log out and back in.
 - **`trackai: command not found`.** Add `~/.local/bin` to your `PATH`, or use the full path the installer printed.
-- **Claude shows "login expired".** Run `claude` in a terminal and log in again. Codex keeps working on its own.
-- **Codex limits look old.** They update the next time you use Codex. The panel shows when they were last seen.
+- **Claude shows "login expired".** Run `claude` in a terminal and log in again. trackai renews Claude Code's login by itself, so you only see this when Claude Code would ask you to log in too.
+- **Codex limits look old.** With **Live Codex limits** off, they update the next time you use Codex. The panel shows when they were last seen.
 - **Copilot says "Can't read Copilot's saved login".** Run `copilot login` again. trackai reads the token Copilot keeps in your keyring (or `COPILOT_GITHUB_TOKEN`); if the keyring is locked it shows the limits Copilot cached when it last started.
 - **Anything else.** Run `trackai logs` and [open an issue](https://github.com/sjcsoftware/trackai/issues).
 

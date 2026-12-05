@@ -232,6 +232,20 @@ class SettingsWindow(Gtk.Window):
         self.order_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.pack_start(self.order_box, False, False, 0)
         self._reload_providers()
+        renew = Gtk.Switch()
+        renew.set_active(self.settings.claude_renew_login)
+        renew.connect("notify::active", self._on_live_toggled, "claude_renew_login")
+        box.pack_start(_row("Keep Claude's login fresh without opening Claude Code", renew), False, False, 0)
+        box.pack_start(_hint("When Claude Code's login expires, trackai runs `claude -p /usage`. That "
+                             "local command renews the login the way opening Claude Code does, and "
+                             "sends nothing to Claude."), False, False, 0)
+        live = Gtk.Switch()
+        live.set_active(self.settings.codex_live_limits)
+        live.connect("notify::active", self._on_live_toggled, "codex_live_limits")
+        box.pack_start(_row("Live Codex limits without running Codex", live), False, False, 0)
+        box.pack_start(_hint("Asks `codex app-server` for your current limits every few minutes. Codex "
+                             "uses its own login and sends nothing to the model. Off: limits update "
+                             "only when you use Codex."), False, False, 0)
         home = Gtk.Entry()
         home.set_placeholder_text("$CODEX_HOME or ~/.codex")
         home.set_text(self.settings.codex_home)
@@ -396,6 +410,12 @@ class SettingsWindow(Gtk.Window):
         if self._loading:
             return
         self.settings.launch_at_login = switch.get_active()
+
+    def _on_live_toggled(self, switch, _param, field):
+        if self._loading:
+            return
+        setattr(self.settings, field, switch.get_active())
+        self.state.refresh(force=True)
 
     def _on_interval_changed(self, combo):
         if self._loading:

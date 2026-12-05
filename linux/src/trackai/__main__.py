@@ -39,7 +39,8 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--stats", action="store_true", help="print usage as JSON; no display needed")
     modes.add_argument("--setup", action="store_true", help="check existing CLI logins")
-    parser.add_argument("--offline", action="store_true", help="local data only; skip Claude's usage endpoint")
+    parser.add_argument("--offline", action="store_true",
+                        help="local data only; no limit lookups and no CLI is started")
     parser.add_argument("--version", action="version", version="trackai " + __version__)
     args = parser.parse_args(argv)
     if args.stats or args.setup:

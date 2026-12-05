@@ -4,7 +4,7 @@ On Linux, Claude Code keeps its OAuth token in ``<config dir>/.credentials.json`
 Some desktops instead hand it to the Secret Service (gnome-keyring / KWallet),
 so ``secret-tool`` is used as a read-only fallback — the Linux counterpart of
 the macOS Keychain lookup. trackai only ever reads; Claude Code stays
-fully in charge of the login.
+fully in charge of the login, including renewing it (claude_renewal.py).
 """
 
 from __future__ import annotations
@@ -28,13 +28,16 @@ STATUS_TEXT = {
 
 
 class OAuthCredentials(object):
-    __slots__ = ("access_token", "expires_at", "subscription_type", "rate_limit_tier")
+    __slots__ = ("access_token", "expires_at", "subscription_type", "rate_limit_tier", "can_renew")
 
-    def __init__(self, access_token, expires_at, subscription_type, rate_limit_tier):
+    def __init__(self, access_token, expires_at, subscription_type, rate_limit_tier, can_renew=False):
         self.access_token = access_token
         self.expires_at = expires_at
         self.subscription_type = subscription_type
         self.rate_limit_tier = rate_limit_tier
+        # Claude Code holds a refresh token that has not lapsed, so it can
+        # renew this login itself. trackai only checks that one is there.
+        self.can_renew = can_renew
 
     @property
     def is_expired(self):
@@ -196,9 +199,14 @@ def parse_credentials(data):
             expires = None
     sub = oauth.get("subscriptionType")
     tier = oauth.get("rateLimitTier")
+    refresh = oauth.get("refreshToken")
+    lapses = oauth.get("refreshTokenExpiresAt")
+    lapsed = (isinstance(lapses, (int, float)) and not isinstance(lapses, bool)
+              and lapses / 1000.0 < datetime.now(timezone.utc).timestamp())
     return OAuthCredentials(
         access_token=token,
         expires_at=expires,
         subscription_type=sub if isinstance(sub, str) else None,
         rate_limit_tier=tier if isinstance(tier, str) else None,
+        can_renew=isinstance(refresh, str) and bool(refresh) and not lapsed,
     )

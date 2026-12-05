@@ -12,7 +12,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from trackai import copilot
 from trackai.codex import CodexSessionScanner, read_account, parse_limits, cost
-from trackai.providers import LimitCache, CodexProvider, CopilotProvider, ProviderSnapshot, collect
+from trackai.claude_renewal import answered_locally
+from trackai.codex import read_rate_limits
+from trackai.providers import LimitCache, ClaudeProvider, CodexProvider, CopilotProvider, ProviderSnapshot, collect
 from trackai.settings import Settings
 from trackai.state import AppState
 from trackai.transcripts import TranscriptScanner, UsageEntry
@@ -364,6 +366,226 @@ class CacheTests(unittest.TestCase):
         self.now += 299
         self.cache.get("one")
         self.assertEqual(len(self.calls), 1)
+
+
+def write_tool(directory, name, body):
+    path = Path(directory) / name
+    path.write_text("#!/usr/bin/env python3\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+FAKE_CLAUDE = """
+import json, os, sys, time
+d = os.environ["CLAUDE_CONFIG_DIR"]
+if sys.argv[1:] == ["--version"]:
+    print(os.environ.get("FAKE_VERSION", "9.9.9 (Claude Code)")); sys.exit(0)
+with open(os.path.join(os.environ["FAKE_LOG"]), "a") as log:
+    log.write(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd(), "files": os.listdir(".")}) + "\\n")
+if os.environ.get("FAKE_TURNS"):
+    print(json.dumps({"type": "result", "num_turns": 1, "total_cost_usd": 0.01})); sys.exit(0)
+with open(os.path.join(d, ".credentials.json"), "w") as f:
+    json.dump({"claudeAiOauth": {"accessToken": "renewed", "refreshToken": "r2",
+                                 "expiresAt": (time.time() + 8 * 3600) * 1000}}, f)
+print(json.dumps({"type": "result", "local_command": "usage", "num_turns": 0, "total_cost_usd": 0}))
+"""
+
+
+class ClaudeRenewalTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ("config", "bin", "cache"):
+            (self.root / name).mkdir()
+        self.log = self.root / "runs.jsonl"
+        write_tool(self.root / "bin", "claude", FAKE_CLAUDE)
+        env = {"CLAUDE_CONFIG_DIR": str(self.root / "config"), "FAKE_LOG": str(self.log),
+               "PATH": str(self.root / "bin") + os.pathsep + os.environ.get("PATH", "")}
+        patcher = patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.fetched = []
+        self.settings = Settings().snapshot()
+        self.settings._values["extraConfigDirs"] = []
+        self.settings._values["claudeRenewLogin"] = True
+        self.expire()
+
+    def expire(self, refresh="r1"):
+        oauth = {"accessToken": "old", "expiresAt": (NOW.timestamp() - 3600) * 1000}
+        if refresh:
+            oauth["refreshToken"] = refresh
+        (self.root / "config" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": oauth}))
+
+    def fetch(self, token):
+        self.fetched.append(token)
+        return ApiUsage([LimitInfo("session", "session", 12, None)], None, datetime.now(timezone.utc))
+
+    def scan(self, provider, force=False, offline=False):
+        return provider.scan(self.settings, force, offline)[0]
+
+    def runs(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def test_answered_locally_needs_explicit_zero_turns_and_cost(self):
+        ok = {"type": "result", "local_command": "usage", "num_turns": 0, "total_cost_usd": 0}
+        self.assertTrue(answered_locally(json.dumps(ok).encode()))
+        self.assertTrue(answered_locally(b"noise\n" + json.dumps(ok).encode()))
+        for change in ({"num_turns": 1}, {"total_cost_usd": 0.02}, {"local_command": None},
+                       {"num_turns": None}, {"total_cost_usd": False}):
+            self.assertFalse(answered_locally(json.dumps(dict(ok, **change)).encode()), change)
+        self.assertFalse(answered_locally(b"not json"))
+
+    def test_expired_login_is_renewed_by_claude_code_then_fetched(self):
+        provider = ClaudeProvider(self.root / "cache", self.fetch)
+        data = self.scan(provider)
+        self.assertEqual((data.credential_status, self.fetched), ("ok", ["renewed"]))
+        self.assertEqual(data.api.limits[0].percent, 12)
+        run, = self.runs()
+        self.assertEqual(run["args"][:2], ["-p", "/usage"])
+        self.assertEqual(run["args"][-2:], ["--model", "trackai-no-model"])
+        self.assertIn("--no-session-persistence", run["args"])
+        self.assertEqual(run["files"], [])
+        self.assertFalse(Path(run["cwd"]).exists())
+
+    @patch("sys.stderr")
+    def test_renewal_is_paced_and_skipped_when_not_wanted(self, _stderr):
+        os.environ["FAKE_TURNS"] = "1"   # Claude Code runs but cannot renew
+        provider = ClaudeProvider(self.root / "cache", self.fetch)
+        self.assertEqual(self.scan(provider).credential_status, "expired")
+        self.scan(provider)
+        self.scan(ClaudeProvider(self.root / "cache", self.fetch))   # another process
+        self.assertEqual(len(self.runs()), 1)
+        self.assertEqual(self.fetched, [])
+        # A version whose /usage was not the local command is never run again.
+        offset = [3600]
+        provider.renewal.clock = lambda: datetime.now(timezone.utc).timestamp() + offset[0]
+        self.scan(provider)
+        self.assertEqual(len(self.runs()), 1)
+        os.environ["FAKE_VERSION"] = "9.9.10 (Claude Code)"
+        offset[0] += 3600
+        self.scan(provider)
+        self.assertEqual(len(self.runs()), 2)
+        del os.environ["FAKE_TURNS"]
+        os.environ["FAKE_VERSION"] = "10.0.0 (Claude Code)"
+        for offline, renew, refresh in ((True, True, "r1"), (False, False, "r1"), (False, True, None)):
+            self.settings._values["claudeRenewLogin"] = renew
+            self.expire(refresh)
+            self.scan(ClaudeProvider(self.root / "cache2", self.fetch), offline=offline)
+        self.assertEqual(len(self.runs()), 2)
+
+
+FAKE_CODEX = """
+import json, os, sys, time
+mode = os.environ.get("FAKE_MODE", "ok")
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps({"args": sys.argv[1:], "home": os.environ.get("CODEX_HOME")}) + "\\n")
+if mode == "hang":
+    import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(os.environ["FAKE_PID"], "w") as f: f.write(str(os.getpid()))
+    time.sleep(60)
+if mode == "exit":
+    sys.exit(1)
+def send(m): sys.stdout.write(json.dumps(m) + "\\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("method") == "initialize":
+        send({"method": "remoteControl/status/changed", "params": {}})
+        send({"id": m["id"], "result": {}})
+    elif m.get("method") == "account/rateLimits/read":
+        if mode == "error":
+            send({"id": m["id"], "error": {"code": -1, "message": "not logged in"}}); continue
+        send({"id": 99, "method": "server/request", "params": {}})
+        send({"id": m["id"], "result": {"rateLimits": {
+            "primary": {"usedPercent": 31, "windowDurationMins": 300, "resetsAt": 1900000000},
+            "secondary": {"usedPercent": 64, "windowDurationMins": 10080, "resetsAt": 1900500000},
+            "planType": "pro", "credits": {"hasCredits": True, "balance": "12"}}}})
+"""
+
+
+class CodexLiveTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / "home"
+        (self.home / "sessions").mkdir(parents=True)
+        (self.root / "bin").mkdir()
+        self.log = self.root / "runs.jsonl"
+        write_tool(self.root / "bin", "codex", FAKE_CODEX)
+        env = {"FAKE_LOG": str(self.log), "FAKE_PID": str(self.root / "pid"), "FAKE_MODE": "ok",
+               "PATH": str(self.root / "bin") + os.pathsep + os.environ.get("PATH", "")}
+        patcher = patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        claims = {"email": "test@example.invalid",
+                  "https://api.openai.com/auth": {"chatgpt_plan_type": "plus", "chatgpt_account_id": "acct"}}
+        payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        (self.home / "auth.json").write_text(json.dumps({"tokens": {"id_token": "h." + payload + ".s"}}))
+        self.settings = Settings().snapshot()
+        self.settings._values["codexHome"] = str(self.home)
+        self.settings._values["codexLiveLimits"] = True
+
+    def rollout(self, when, percent=5):
+        rows = [event("event_msg", {"rate_limits": {"primary": {"used_percent": percent, "window_minutes": 300}}}, when)]
+        (self.home / "sessions" / "a.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    def scan(self, force=False, offline=False):
+        return CodexProvider(self.root / "cache").scan(self.settings, force, offline)[0]
+
+    def runs(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def test_app_server_answer_ignores_notifications_and_server_requests(self):
+        usage = read_rate_limits(self.home)
+        self.assertEqual([(l.display_name, l.percent) for l in usage.limits], [("Session (5h)", 31), ("Weekly", 64)])
+        self.assertEqual((usage.plan, usage.plan_detail), ("pro", "credits 12"))
+        self.assertEqual(json.loads(self.runs()[0]), {"args": ["app-server"], "home": str(self.home)})
+
+    def test_failing_and_hung_codex_fail_cleanly(self):
+        for mode, message in (("error", "not logged in"), ("exit", "closed the connection")):
+            os.environ["FAKE_MODE"] = mode
+            with self.assertRaises(UsageAPIError) as caught:
+                read_rate_limits(self.home)
+            self.assertIn(message, caught.exception.description)
+        os.environ["FAKE_MODE"] = "hang"
+        with self.assertRaises(UsageAPIError) as caught:
+            read_rate_limits(self.home, timeout=1)
+        self.assertIn("did not answer", caught.exception.description)
+        pid = int((self.root / "pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_newer_of_live_and_rollout_wins_and_reads_are_paced(self):
+        self.rollout(NOW - timedelta(hours=1))
+        data = self.scan()
+        self.assertEqual((data.api.limits[0].percent, data.subscription_type, data.rate_limit_tier),
+                         (31, "pro", "credits 12"))
+        self.assertIsNone(data.api_error)
+        self.rollout(datetime.now(timezone.utc) + timedelta(seconds=5), 77)
+        self.assertEqual(self.scan().api.limits[0].percent, 77)
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_failed_read_falls_back_to_rollout_and_waits(self):
+        os.environ["FAKE_MODE"] = "error"
+        self.rollout(NOW - timedelta(hours=7))
+        data = self.scan()
+        self.assertEqual(data.api.limits[0].percent, 5)
+        self.assertIn("last Codex run", data.api_error)
+        self.assertIn("not logged in", data.api_error)
+        self.scan()
+        self.assertEqual(len(self.runs()), 1)
+        (self.home / "sessions" / "a.jsonl").unlink()
+        self.assertEqual(self.scan().api_error, "not logged in")
+
+    def test_no_read_when_off_offline_or_api_key_login(self):
+        self.settings._values["codexLiveLimits"] = False
+        self.scan()
+        self.settings._values["codexLiveLimits"] = True
+        self.scan(offline=True)
+        (self.home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": "fixture", "auth_mode": "apikey"}))
+        self.scan(force=True)
+        self.assertEqual(self.runs(), [])
 
 
 class ProviderStateTests(unittest.TestCase):

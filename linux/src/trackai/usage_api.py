@@ -51,14 +51,15 @@ class LimitInfo(object):
 
 
 class ApiUsage(object):
-    __slots__ = ("limits", "extra_credits_used", "fetched_at", "plan", "token_based")
+    __slots__ = ("limits", "extra_credits_used", "fetched_at", "plan", "token_based", "plan_detail")
 
-    def __init__(self, limits, extra_credits_used, fetched_at, plan=None, token_based=False):
+    def __init__(self, limits, extra_credits_used, fetched_at, plan=None, token_based=False, plan_detail=None):
         self.limits = limits
         self.extra_credits_used = extra_credits_used   # USD
         self.fetched_at = fetched_at
         self.plan = plan
         self.token_based = token_based    # billed in AI credits, with no weekly window
+        self.plan_detail = plan_detail    # e.g. Codex's "credits 12"
 
     def limit(self, group):
         # type: (str) -> "LimitInfo | None"
@@ -94,6 +95,8 @@ class ApiUsage(object):
             d["plan"] = self.plan
         if self.token_based:
             d["tokenBased"] = True
+        if self.plan_detail:
+            d["planDetail"] = self.plan_detail
         return d
 
     @staticmethod
@@ -127,6 +130,7 @@ class ApiUsage(object):
             fetched_at=datetime.fromtimestamp(ts, timezone.utc),
             plan=d["plan"] if isinstance(d.get("plan"), str) else None,
             token_based=d.get("tokenBased") is True,
+            plan_detail=d["planDetail"] if isinstance(d.get("planDetail"), str) else None,
         )
 
 
@@ -135,7 +139,8 @@ class UsageAPIError(Exception):
 
     def __init__(self, kind, code=None, retry_after=None, message=None):
         Exception.__init__(self, message or kind)
-        self.kind = kind              # "http" | "rate_limited" | "network" | "bad_response"
+        # "http" | "rate_limited" | "network" | "tool" (the provider's own CLI) | "bad_response"
+        self.kind = kind
         self.code = code
         self.retry_after = retry_after
         self.message = message
@@ -150,6 +155,8 @@ class UsageAPIError(Exception):
             return "rate limited — retrying soon"
         if self.kind == "network":
             return self.message or "network error"
+        if self.kind == "tool":
+            return self.message or "the CLI could not answer"
         return "unexpected response"
 
     def __str__(self):

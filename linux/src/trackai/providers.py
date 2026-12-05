@@ -4,11 +4,13 @@ import functools
 import hashlib
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import copilot, credentials
-from .codex import CodexSessionScanner, codex_home, read_account
+from .claude_renewal import ClaudeLoginRenewal
+from .codex import CodexSessionScanner, codex_home, read_account, read_rate_limits
 from .settings import CACHE_DIR
 from .transcripts import LocalStats, TranscriptScanner
 from .usage_api import ApiUsage, UsageAPIError, fetch
@@ -59,29 +61,51 @@ class LimitCache:
         self.prefix = prefix
         self.clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
 
-    def get(self, token, force=False, allow_fetch=True):
+    def _paths(self, token):
         key = hashlib.sha256(token.encode()).hexdigest()
         self.root.mkdir(parents=True, exist_ok=True)
-        path = self.root / (self.prefix + "-" + key + ".json")
-        with (self.root / (self.prefix + "-" + key + ".lock")).open("a") as lock:
+        return (self.root / (self.prefix + "-" + key + ".json"),
+                self.root / (self.prefix + "-" + key + ".lock"))
+
+    @staticmethod
+    def _read(path):
+        try:
+            state = json.loads(path.read_text())
+            if not isinstance(state, dict):
+                state = {}
+            cached = ApiUsage.from_dict(state.get("usage"))
+        except (OSError, ValueError, TypeError, OverflowError):
+            state, cached = {}, None
+        if not all(isinstance(state.get(k, 0), (int, float)) for k in ("attempt", "backoff")):
+            state, cached = {}, None
+        return state, cached
+
+    @staticmethod
+    def _due(state, cached, now, force):
+        # Even a manual refresh will not hammer the endpoint more than once a
+        # minute; a failed fetch waits the same five minutes as a good one.
+        floor = 60 if force else 300
+        return not (now < state.get("backoff", 0) or now - state.get("attempt", 0) < floor or (
+            not force and cached and now - cached.fetched_at.timestamp() < 300))
+
+    def is_due(self, token, force=False):
+        """Whether ``get`` would fetch now, so a provider can skip the work of
+        getting a fresh token when it would not."""
+        path, lock_path = self._paths(token)
+        with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            try:
-                state = json.loads(path.read_text())
-                if not isinstance(state, dict):
-                    state = {}
-                cached = ApiUsage.from_dict(state.get("usage"))
-            except (OSError, ValueError, TypeError, OverflowError):
-                state, cached = {}, None
+            state, cached = self._read(path)
+            return self._due(state, cached, self.clock(), force)
+
+    def get(self, token, force=False, allow_fetch=True):
+        path, lock_path = self._paths(token)
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state, cached = self._read(path)
             if not allow_fetch:
                 return cached, state.get("error")
             now = self.clock()
-            floor = 60 if force else 300
-            last = state.get("attempt", 0)
-            backoff = state.get("backoff", 0)
-            if not isinstance(last, (int, float)) or not isinstance(backoff, (int, float)):
-                state, cached, last, backoff = {}, None, 0, 0
-            if now < backoff or now - last < floor or (
-                    not force and cached and now - cached.fetched_at.timestamp() < 300):
+            if not self._due(state, cached, now, force):
                 return cached, state.get("error")
             state["attempt"] = now
             try:
@@ -101,11 +125,15 @@ class LimitCache:
 
 
 class ClaudeProvider:
+    """Local transcripts for token counts, Anthropic's OAuth usage endpoint for
+    the plan windows. When the stored login has expired, Claude Code is asked
+    to renew it (ClaudeLoginRenewal) rather than waiting to be opened."""
     kind, name, command = "claude", "Claude Code", "claude"
 
-    def __init__(self):
+    def __init__(self, cache_root=None, fetcher=None):
         self.scanners = {}
-        self.cache = LimitCache()
+        self.cache = LimitCache(cache_root, fetcher)
+        self.renewal = ClaudeLoginRenewal(cache_root)
 
     def scan(self, settings, force=False, offline=False):
         results = []
@@ -116,6 +144,9 @@ class ClaudeProvider:
                 continue
             scanner = self.scanners.setdefault(account.id, TranscriptScanner())
             snap.local = scanner.scan(account.config_dir)
+            if (creds and creds.is_expired and creds.can_renew and not offline
+                    and settings.claude_renew_login):
+                creds, snap.credential_status = self._renew(account, creds, snap.credential_status, force)
             if creds:
                 snap.subscription_type = creds.subscription_type
                 snap.rate_limit_tier = creds.rate_limit_tier
@@ -127,12 +158,31 @@ class ClaudeProvider:
             results.append(snap)
         return results
 
+    def _renew(self, account, creds, status, force):
+        try:
+            if not (self.cache.is_due(creds.access_token, force)
+                    and self.renewal.claim(account.config_dir, force)):
+                return creds, status
+        except OSError:
+            return creds, status
+        _ran, message = self.renewal.run(account.config_dir, account.is_default)
+        renewed, renewed_status = credentials.load(account)
+        if renewed is not None and not renewed.is_expired:
+            return renewed, renewed_status
+        sys.stderr.write("trackai: Claude Code did not renew its login ({})\n".format(message))
+        return creds, status
+
 
 class CodexProvider:
+    """Token counts from the rollout logs; plan limits from whichever is newer,
+    the snapshot Codex last logged while it ran or the one `codex app-server`
+    answers with now. trackai itself makes no network call for Codex."""
     kind, name, command = "codex", "Codex", "codex"
 
-    def __init__(self):
+    def __init__(self, cache_root=None, reader=None):
         self.scanner = CodexSessionScanner()
+        self.cache_root = cache_root
+        self.reader = reader or read_rate_limits
 
     def scan(self, settings, force=False, offline=False):
         home = codex_home(settings.codex_home)
@@ -145,14 +195,33 @@ class CodexProvider:
             snap.credential_status = "ok"
             snap.account.email = account["email"]
             snap.subscription_type = account["plan"]
-        snap.local, limits = self.scanner.scan(home)
-        if limits:
-            snap.api, plan = limits
+        snap.local, rollout = self.scanner.scan(home)
+        live = live_error = None
+        if settings.codex_live_limits and account and account["chatgpt"]:
+            # Each read starts a process; LimitCache paces it, and Codex keeps
+            # its own token, so the cache key only names the account.
+            cache = LimitCache(self.cache_root, lambda _key: self.reader(home), prefix="codex-live")
+            try:
+                live, live_error = cache.get(account["account_id"] or str(home), force,
+                                             allow_fetch=not offline)
+            except OSError:
+                live_error = "Unable to read or write the Codex limits cache"
+        if live and (rollout is None or live.fetched_at >= rollout[0].fetched_at):
+            snap.api, from_live = live, True
+            snap.subscription_type = live.plan or snap.subscription_type
+            snap.rate_limit_tier = live.plan_detail
+        elif rollout:
+            snap.api, plan = rollout
             snap.subscription_type = plan or snap.subscription_type
-            if (datetime.now(timezone.utc) - snap.api.fetched_at).total_seconds() > 6 * 3600:
-                snap.api_error = "Limits as of the last Codex run (over 6 hours old)"
+            from_live = False
         else:
-            snap.api_error = "No rate-limit snapshot yet — run `codex` once"
+            snap.api_error = live_error or "No rate-limit snapshot yet — run `codex` once"
+            return [snap]
+        # Old limits are never shown as current.
+        if (datetime.now(timezone.utc) - snap.api.fetched_at).total_seconds() > 6 * 3600:
+            source = "the last live check" if from_live else "the last Codex run"
+            snap.api_error = "Limits as of {} (over 6 hours old)".format(source) + (
+                " · " + live_error if live_error else "")
         return [snap]
 
 
