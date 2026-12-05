@@ -6,6 +6,7 @@ struct ApiUsage {
     let extraCreditsUSD: Double?
     let fetchedAt: Date
     var plan: String?
+    var planDetail: String?
     var tokenBased = false      // billed in AI credits, with no weekly window
 
     // Persisted so restarts keep the last good data rather than immediately
@@ -23,6 +24,7 @@ struct ApiUsage {
         ]
         if let extraCreditsUSD { d["extraCredits"] = extraCreditsUSD }
         if let plan { d["plan"] = plan }
+        if let planDetail { d["planDetail"] = planDetail }
         if tokenBased { d["tokenBased"] = true }
         return d
     }
@@ -43,6 +45,7 @@ struct ApiUsage {
                         extraCreditsUSD: d["extraCredits"] as? Double,
                         fetchedAt: Date(timeIntervalSince1970: ts),
                         plan: d["plan"] as? String,
+                        planDetail: d["planDetail"] as? String,
                         tokenBased: (d["tokenBased"] as? Bool) ?? false)
     }
 }
@@ -51,13 +54,14 @@ enum UsageAPIError: Error, CustomStringConvertible {
     case http(Int)
     case rateLimited(retryAfter: Double?)
     case network(String)
+    case tool(String)           // the provider's own CLI could not answer
     case badResponse
 
     var description: String {
         switch self {
         case .http(let code): return code == 401 ? "unauthorized (token expired?)" : "HTTP \(code)"
         case .rateLimited: return "rate limited — retrying soon"
-        case .network(let msg): return msg
+        case .network(let msg), .tool(let msg): return msg
         case .badResponse: return "unexpected response"
         }
     }

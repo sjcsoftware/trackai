@@ -20,12 +20,13 @@ Sources/trackai/
   Providers/
     Provider.swift            UsageEntry, TokenTotals, LocalStats, LimitInfo,
                               ProviderSnapshot, UsageProvider, ProviderRegistry
-    ClaudeProvider.swift      local scan + Anthropic OAuth usage endpoint
-    CodexProvider.swift       local scan only (limits come from the rollout log)
+    ClaudeProvider.swift      local scan + Anthropic OAuth usage endpoint; Claude Code renews an expired login
+    CodexProvider.swift       local scan + live limits from `codex app-server`, rollout log as fallback
     CopilotProvider.swift     local scan + GitHub's quota endpoint, Copilot's cache as fallback
     LimitCache.swift          freshness floors, persisted result, 429 back-off
-  Claude/                     credentials, usage API, transcript scanner, pricing
-  Codex/                      credentials (JWT claims), session scanner, pricing
+    CommandLineTool.swift     finds and runs the agents' CLIs from a GUI app's bare PATH
+  Claude/                     credentials, usage API, login renewal, transcript scanner, pricing
+  Codex/                      credentials (JWT claims), app-server client, session scanner, pricing
   Copilot/                    login/token lookup, quota API + CLI cache, session scanner
   Views/                      Components, ProviderBoxes, PanelView, SettingsView
 linux/src/trackai/           GTK app, provider registry, scanners, settings
@@ -49,20 +50,32 @@ dist/trackai-linux.tar.gz     Linux payload; installer selects by uname
 
 1. **No pasted tokens, ever.** Every provider is read from the state the CLIs
    already keep on disk (and the Keychain). If a change would make a
-   user copy a credential, it is the wrong change.
+   user copy a credential, it is the wrong change. Nor does trackai refresh,
+   rotate or write a CLI's credentials: when a login needs renewing, the CLI
+   itself does it (invariants 3 and 16).
 2. **The app bundle embeds `bin/trackai` as `Contents/Resources/trackai-cli`,**
    and the installer takes the CLI from there when not running from a checkout.
    Any edit to `bin/trackai` therefore requires rebuilding `dist/TrackAI.zip`
    on macOS. The Linux launcher is `linux/bin/trackai`; rebuild its source
    archive with `linux/scripts/build.sh` after Linux or packaged-doc changes.
-3. **Codex makes no network call.** Its rate limits come from the `rate_limits`
-   block in `~/.codex/sessions/**/*.jsonl`. If that snapshot is stale the UI says
-   so; it must never be silently presented as live.
+3. **trackai never calls OpenAI for Codex.** On macOS the live limits come
+   from the Codex CLI itself: `CodexAppServer` starts `codex app-server`, sends
+   `initialize` and `account/rateLimits/read` over its stdio JSON-RPC, and
+   stops it. Codex reads, and when stale renews, its own login; no thread is
+   started, so nothing reaches the rollout logs. It is paced by a per-account
+   `LimitCache` (a failed read waits five minutes, as each read starts a
+   process), and runs only for a ChatGPT login with `codexLiveLimits` on.
+   The `rate_limits` block in `~/.codex/sessions/**/*.jsonl` stays the fallback
+   (and Linux's only source); the newer of the two wins. Limits older than six
+   hours carry a note; they must never be silently presented as live.
 4. **Claude's usage endpoint is rate-limited hard.** Keep the 5-minute freshness
    floor, the 1-minute manual-refresh floor, the persisted cache and the
-   exponential 429 back-off in `LimitCache`, which Copilot shares.
+   exponential 429 back-off in `LimitCache`, which Copilot and Codex's
+   app-server reads share.
 5. **Provider scans run off-main.** Read `Settings.shared` through `onMain {}`
-   from a provider, never directly. Linux captures `Settings.snapshot()` on the
+   from a provider, never directly, and only in `scanLocal`: the CLI modes
+   block main while they wait for `fetchLimits`, so it uses what `scanLocal`
+   captured. Linux captures `Settings.snapshot()` on the
    GTK thread, scans on a worker, and publishes via `GLib.idle_add`.
 6. **Adding a provider** should only mean: a `UsageProvider` conformance, a
    `ProviderKind` case, a `ProviderMark` glyph, and a `ProviderRegistry` entry.
@@ -114,6 +127,24 @@ dist/trackai-linux.tar.gz     Linux payload; installer selects by uname
     "average"/"highest" → the bolt, or the one provider if only one was
     ticked) and its keys removed; providers added later are not put in the
     menu bar unasked. Linux mirrors this with `iconProviders` ("Show in tray").
+16. **Claude Code renews its own login; trackai never does.** The access token
+    lasts about eight hours and only Claude Code refreshes it, under its own
+    lock and rotating the refresh token, so trackai must never call the token
+    endpoint or write the Keychain. On macOS, when the stored token has
+    expired, a refresh token is present, `claudeRenewLogin` is on and a fetch
+    is due, `ClaudeLoginRenewal` runs `claude -p /usage --output-format json
+    --no-session-persistence --strict-mcp-config --settings
+    '{"disableAllHooks":true,"autoMemoryEnabled":false}' --model
+    trackai-no-model` from an empty temp directory (at most every 15 minutes,
+    every minute when forced), then re-reads the login. `/usage` is a local
+    command: no model call, transcript, hooks, MCP servers or memory folder.
+    In `-p` mode an unknown slash command does go to the model, so the
+    nonexistent model makes Claude Code refuse any such request before it is
+    billed. If a version's JSON result is anything but `local_command: "usage"`
+    with explicit zero `num_turns` and `total_cost_usd`, that version is stored
+    in `claude.renewalUnsupportedVersion` and never run again. Child output is
+    kept in memory (it can be a credential: `gh auth token`), and a CLI that
+    outlives its timeout gets SIGTERM, then SIGKILL.
 
 ## Data formats relied on
 
@@ -134,6 +165,17 @@ subsequent records. `payload.rate_limits.{primary,secondary}` carry
 `used_percent`, `window_minutes` and `resets_at` (epoch seconds); the newest such
 block across all sessions wins. Codex's `input_tokens` includes
 `cached_input_tokens`, and `output_tokens` includes `reasoning_output_tokens`.
+
+`codex app-server` (newline-delimited JSON-RPC on stdio): `initialize` with
+`clientInfo`, then the `initialized` notification and `account/rateLimits/read`.
+Its result's `rateLimits.{primary,secondary}` carry `usedPercent`,
+`windowDurationMins` and `resetsAt` (epoch seconds), beside `planType` and
+`credits.{hasCredits,balance}`. Messages with a `method` are notifications or
+server requests and are ignored.
+
+`claude -p /usage --output-format json` prints one `type: "result"` object with
+`local_command: "usage"`, `num_turns: 0` and `total_cost_usd: 0`; its `result`
+text is not parsed.
 
 Copilot CLI session logs (`$COPILOT_HOME/session-state/<id>/events.jsonl`):
 one `session.usage_record` per model call with `data.usage.{model,
@@ -171,6 +213,14 @@ only if Google exposes a quota endpoint that a consumer token can actually call.
   Keychain dialog (monthly AI credits and plan). The Swift quota, CLI-cache and
   session parsers match `linux/src/trackai/copilot.py` by value on shared
   fixtures, and on real session logs.
+- Live limits without opening the CLIs (Claude Code 2.1.335, Codex 0.174.0):
+  a Claude login that had expired 47 hours earlier was renewed by
+  `claude -p /usage` (new access and refresh tokens valid for 8 hours, written
+  by Claude Code; result `local_command: "usage"`, 0 turns, $0; no transcript
+  or project folder), after which the usage endpoint answered. `codex
+  app-server` answered `account/rateLimits/read` in about half a second;
+  logged-out, hung and exiting `codex` binaries fail cleanly and leave no
+  process behind.
 - Provider marks are the official Claude and Codex SVGs and Primer Octicons'
   `copilot-24`, normalised to absolute M/L/C/Z commands on a 24x24 viewBox. Keep
   the Swift and Python copies identical.
