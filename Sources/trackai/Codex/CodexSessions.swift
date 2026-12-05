@@ -9,11 +9,27 @@ struct CodexRateLimits {
     var observedAt: Date
 
     var isEmpty: Bool { limits.isEmpty }
+
+    /// One window, from either the rollout log or `codex app-server`.
+    static func window(kind: String, percent: Double, minutes: Int, resetsAt: Date?) -> LimitInfo {
+        LimitInfo(kind: kind, group: kind, displayName: windowName(kind: kind, minutes: minutes),
+                  percent: percent, resetsAt: resetsAt)
+    }
+
+    /// Codex names its windows only by length, so derive a label from the minutes.
+    private static func windowName(kind: String, minutes: Int) -> String {
+        switch minutes {
+        case 0: return kind == "session" ? "Session" : "Weekly"
+        case ..<60: return "Limit (\(minutes)m)"
+        case ..<1440: return "Session (\(minutes / 60)h)"
+        case 10080: return "Weekly"
+        default: return "Limit (\(minutes / 1440)d)"
+        }
+    }
 }
 
 /// Scans ~/.codex/sessions/**.jsonl for token usage and the newest rate-limit
-/// snapshot. Codex writes both into its rollout log, so no network call is
-/// needed — the numbers are exactly what the CLI last saw.
+/// snapshot, which is exactly what the CLI last saw while it ran.
 final class CodexSessionScanner {
     private struct FileCacheEntry {
         let mtime: Date
@@ -164,24 +180,10 @@ final class CodexSessionScanner {
             let minutes = intValue(window["window_minutes"])
             let resets = (window["resets_at"] as? Double).map { Date(timeIntervalSince1970: $0) }
                 ?? (window["resets_in_seconds"] as? Double).map { Date(timeIntervalSinceNow: $0) }
-            out.limits.append(LimitInfo(kind: kind,
-                                        group: kind,
-                                        displayName: windowName(kind: kind, minutes: minutes),
-                                        percent: percent,
-                                        resetsAt: resets))
+            out.limits.append(CodexRateLimits.window(kind: kind, percent: percent,
+                                                     minutes: minutes, resetsAt: resets))
         }
         return out.limits.isEmpty ? nil : out
-    }
-
-    /// Codex names its windows only by length, so derive a label from the minutes.
-    private func windowName(kind: String, minutes: Int) -> String {
-        switch minutes {
-        case 0: return kind == "session" ? "Session" : "Weekly"
-        case ..<60: return "Limit (\(minutes)m)"
-        case ..<1440: return "Session (\(minutes / 60)h)"
-        case 10080: return "Weekly"
-        default: return "Limit (\(minutes / 1440)d)"
-        }
     }
 
     private func intValue(_ any: Any?) -> Int {

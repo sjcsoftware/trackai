@@ -81,6 +81,12 @@ final class Settings: ObservableObject {
     @Published var claudeSkipKeychainPrompt: Bool {
         didSet { d.set(claudeSkipKeychainPrompt, forKey: "claudeSkipKeychainPrompt") }
     }
+    /// When Claude Code's login has expired, have Claude Code renew it
+    /// (`claude -p /usage`, a local command) instead of waiting to be opened.
+    @Published var claudeRenewLogin: Bool { didSet { d.set(claudeRenewLogin, forKey: "claudeRenewLogin") } }
+    /// Ask `codex app-server` for the current limits instead of waiting for the
+    /// next Codex session to log them.
+    @Published var codexLiveLimits: Bool { didSet { d.set(codexLiveLimits, forKey: "codexLiveLimits") } }
 
     private init() {
         let storedOrder = (d.stringArray(forKey: "providerOrder") ?? []).compactMap(ProviderKind.init(rawValue:))
@@ -131,6 +137,8 @@ final class Settings: ObservableObject {
         claudeExtraConfigDirs = d.stringArray(forKey: "claudeExtraConfigDirs") ?? []
         codexHome = d.string(forKey: "codexHome") ?? ""
         claudeSkipKeychainPrompt = d.object(forKey: "claudeSkipKeychainPrompt") as? Bool ?? true
+        claudeRenewLogin = d.object(forKey: "claudeRenewLogin") as? Bool ?? true
+        codexLiveLimits = d.object(forKey: "codexLiveLimits") as? Bool ?? true
     }
 
     /// Before 0.5.2 the menu bar showed one thing, picked by `menuBarMode`;

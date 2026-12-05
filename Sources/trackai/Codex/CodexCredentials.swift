@@ -8,6 +8,9 @@ struct CodexAccount {
     /// for about an hour and Codex renews it on demand, so its `exp` says
     /// nothing about whether the user is still logged in.
     let lastRefresh: Date?
+    /// Signed in with ChatGPT rather than an API key, so the account has plan
+    /// rate limits that `codex app-server` can read.
+    var hasChatGPTLogin = false
 }
 
 /// Reads the login the Codex CLI already established (~/.codex/auth.json).
@@ -40,15 +43,18 @@ enum CodexAuth {
             // API-key mode has no id_token but is still a valid configuration.
             let hasKey = (obj["OPENAI_API_KEY"] as? String).map { !$0.isEmpty } ?? false
             guard hasKey || accountID != nil else { return nil }
+            let hasTokens = ["access_token", "refresh_token"].contains { (tokens[$0] as? String).map { !$0.isEmpty } ?? false }
             return CodexAccount(email: nil, planType: obj["auth_mode"] as? String,
-                                accountID: accountID, lastRefresh: lastRefresh)
+                                accountID: accountID, lastRefresh: lastRefresh,
+                                hasChatGPTLogin: hasTokens)
         }
 
         let auth = claims["https://api.openai.com/auth"] as? [String: Any]
         return CodexAccount(email: claims["email"] as? String,
                             planType: auth?["chatgpt_plan_type"] as? String,
                             accountID: (auth?["chatgpt_account_id"] as? String) ?? accountID,
-                            lastRefresh: lastRefresh)
+                            lastRefresh: lastRefresh,
+                            hasChatGPTLogin: true)
     }
 
     /// Decodes a JWT payload. Signature is irrelevant here — we only read claims

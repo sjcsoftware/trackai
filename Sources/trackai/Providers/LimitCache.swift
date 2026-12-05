@@ -18,13 +18,17 @@ final class LimitCache {
     private var consecutive429 = 0
     private var lastAttempt = Date.distantPast
     private var failure: String?
+    private var lastFailure = Date.distantPast
     private let freshness: TimeInterval = 300
     private let forceFloor: TimeInterval = 60
+    /// How long a failed fetch waits before the next unforced one.
+    private let failureFloor: TimeInterval
     private let lock = NSLock()
     private let persistKey: String
 
-    init(persistKey: String) {
+    init(persistKey: String, failureFloor: TimeInterval = 0) {
         self.persistKey = persistKey
+        self.failureFloor = failureFloor
     }
 
     /// The last good result, loading the persisted one on first use.
@@ -48,15 +52,12 @@ final class LimitCache {
         lock.lock()
         loadPersistedIfNeeded()
         let inBackoff = backoffUntil > now
-        let isFresh = cached.map { now.timeIntervalSince($0.fetchedAt) < freshness } ?? false
-        // Even a manual refresh will not hammer the endpoint more than once a minute.
-        let forceAllowed = now.timeIntervalSince(lastAttempt) > forceFloor
-        let wantsFetch = force ? forceAllowed : !isFresh
-        if wantsFetch && !inBackoff && token != nil { lastAttempt = now }
+        let due = wantsFetch(force: force, now: now)
+        if due && !inBackoff && token != nil { lastAttempt = now }
         lock.unlock()
 
         if inBackoff { completion(.backingOff); return }
-        guard let token, wantsFetch else { completion(.notDue); return }
+        guard let token, due else { completion(.notDue); return }
 
         fetch(token) { [self] result in
             switch result {
@@ -66,12 +67,14 @@ final class LimitCache {
                 backoffUntil = .distantPast
                 consecutive429 = 0
                 failure = nil
+                lastFailure = .distantPast
                 persist(fresh)
                 lock.unlock()
                 completion(.fetched(fresh))
             case .failure(let err):
                 lock.lock()
                 failure = err.description
+                lastFailure = Date()
                 if case .rateLimited(let retryAfter) = err {
                     consecutive429 += 1
                     // 5 → 10 → 20 → 40 → 60 min, or Retry-After when it is longer.
@@ -83,6 +86,24 @@ final class LimitCache {
                 completion(.failed(err))
             }
         }
+    }
+
+    /// Whether `refresh` would call the endpoint now, so a provider can skip
+    /// the work of getting a token when it would not.
+    func isDue(force: Bool) -> Bool {
+        let now = Date()
+        lock.lock()
+        defer { lock.unlock() }
+        loadPersistedIfNeeded()
+        return backoffUntil <= now && wantsFetch(force: force, now: now)
+    }
+
+    /// Call with `lock` held.
+    private func wantsFetch(force: Bool, now: Date) -> Bool {
+        // Even a manual refresh will not hammer the endpoint more than once a minute.
+        if force { return now.timeIntervalSince(lastAttempt) > forceFloor }
+        if now.timeIntervalSince(lastFailure) < failureFloor { return false }
+        return !(cached.map { now.timeIntervalSince($0.fetchedAt) < freshness } ?? false)
     }
 
     private func loadPersistedIfNeeded() {

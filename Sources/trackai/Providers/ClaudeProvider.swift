@@ -1,12 +1,23 @@
 import Foundation
 
 /// Claude Code: local transcripts for token counts, Anthropic's OAuth usage
-/// endpoint for the plan windows.
+/// endpoint for the plan windows. When the stored login has expired, Claude
+/// Code is asked to renew it (`ClaudeLoginRenewal`) rather than waiting for the
+/// user to open it.
 final class ClaudeProvider: UsageProvider {
     let kind: ProviderKind = .claude
 
+    /// What `scanLocal` learned, for `fetchLimits`. Settings are captured here
+    /// because the CLI modes block main while `fetchLimits` runs.
+    private struct Login {
+        var token: String?          // nil while expired
+        var renewable = false       // expired, and Claude Code can renew it
+        var skipPrompt = true
+    }
+
     private let scanner = ClaudeTranscriptScanner()
-    private var token: String?
+    private var login = Login()
+    private var lastRenewal = Date.distantPast
 
     // Anthropic rate-limits the usage endpoint per token, so polling goes
     // through LimitCache's freshness floors and back-off.
@@ -25,22 +36,26 @@ final class ClaudeProvider: UsageProvider {
 
         guard isInstalled() || dirs.count > 1 else {
             snap.status = .notInstalled
+            lock.lock(); login = Login(); lock.unlock()
             return snap
         }
 
         let info = ClaudeAuth.accountInfo(configDir: primary)
         snap.accountLabel = info.email
         let skipPrompt = onMain { Settings.shared.claudeSkipKeychainPrompt }
+        let renew = onMain { Settings.shared.claudeRenewLogin }
+        var current = Login(skipPrompt: skipPrompt)
         if let creds = ClaudeAuth.load(configDir: primary, isDefault: true, skipKeychainPrompt: skipPrompt) {
             snap.status = creds.isExpired ? .expired : .ok
             snap.planName = creds.subscriptionType
             // "default_claude_ai" is noise; only surface a distinctive tier.
             snap.planDetail = creds.rateLimitTier.flatMap { $0.hasPrefix("default") ? nil : $0 }
-            lock.lock(); token = creds.isExpired ? nil : creds.accessToken; lock.unlock()
+            current.token = creds.isExpired ? nil : creds.accessToken
+            current.renewable = renew && creds.isExpired && creds.canRenew
         } else {
             snap.status = .missing
-            lock.lock(); token = nil; lock.unlock()
         }
+        lock.lock(); login = current; lock.unlock()
 
         snap.local = scanner.scan(configDirs: dirs)
 
@@ -50,8 +65,47 @@ final class ClaudeProvider: UsageProvider {
 
     func fetchLimits(into snapshot: ProviderSnapshot, force: Bool,
                      completion: @escaping (ProviderSnapshot) -> Void) {
+        lock.lock(); let current = login; lock.unlock()
+        guard current.token == nil, current.renewable,
+              cache.isDue(force: force), claimRenewal(force: force) else {
+            fetch(into: snapshot, force: force, completion: completion)
+            return
+        }
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { completion(snapshot); return }
+            var snap = snapshot
+            let outcome = ClaudeLoginRenewal.run()
+            if let creds = ClaudeAuth.load(configDir: ClaudeAuth.defaultConfigDir, isDefault: true,
+                                           skipKeychainPrompt: current.skipPrompt),
+               !creds.isExpired {
+                snap.status = .ok
+                self.lock.lock()
+                self.login.token = creds.accessToken
+                self.login.renewable = false
+                self.lock.unlock()
+            } else {
+                NSLog("trackai: Claude Code did not renew its login (\(outcome))")
+            }
+            self.fetch(into: snap, force: force, completion: completion)
+        }
+    }
+
+    /// At most one renewal every 15 minutes (one a minute when asked by hand),
+    /// so a login Claude Code cannot renew does not start it on every refresh.
+    private func claimRenewal(force: Bool) -> Bool {
+        let now = Date()
+        lock.lock()
+        defer { lock.unlock() }
+        guard now.timeIntervalSince(lastRenewal) > (force ? 60 : 900) else { return false }
+        lastRenewal = now
+        return true
+    }
+
+    private func fetch(into snapshot: ProviderSnapshot, force: Bool,
+                       completion: @escaping (ProviderSnapshot) -> Void) {
         var snap = snapshot
-        lock.lock(); let token = self.token; lock.unlock()
+        lock.lock(); let token = login.token; lock.unlock()
 
         cache.refresh(token: token, force: force, fetch: ClaudeUsageAPI.fetch) { [weak self] outcome in
             guard let self else { completion(snap); return }

@@ -197,7 +197,7 @@ struct SettingsView: View {
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .padding(.leading, 2)
                     if kind == .claude { claudeOptions }
-                    if kind == .codex { codexHomeEditor }
+                    if kind == .codex { codexOptions }
                 }
                 .padding(.vertical, 2)
             }
@@ -224,6 +224,13 @@ struct SettingsView: View {
                 .font(.system(size: 11))
                 .onChange(of: settings.claudeSkipKeychainPrompt) { _ in state.refresh() }
             Text("Reads Claude Code's login through Apple's security tool. Claude Code saves the login with that tool, so macOS already trusts it and never asks for your password, even after a trackai update.")
+                .font(.system(size: 9.5)).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 4)
+            Toggle("Keep the login fresh without opening Claude Code", isOn: $settings.claudeRenewLogin)
+                .font(.system(size: 11))
+                .onChange(of: settings.claudeRenewLogin) { _ in state.refresh(force: true) }
+            Text("When Claude Code's login expires, trackai runs `claude -p /usage`. That local command renews the login the way opening Claude Code does, and sends nothing to Claude.")
                 .font(.system(size: 9.5)).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.bottom, 4)
@@ -257,8 +264,15 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private var codexHomeEditor: some View {
+    private var codexOptions: some View {
         VStack(alignment: .leading, spacing: 4) {
+            Toggle("Live limits without running Codex", isOn: $settings.codexLiveLimits)
+                .font(.system(size: 11))
+                .onChange(of: settings.codexLiveLimits) { _ in state.refresh(force: true) }
+            Text("Asks `codex app-server` for your current limits every few minutes. Codex uses its own login and sends nothing to the model. Off: limits update only when you use Codex.")
+                .font(.system(size: 9.5)).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 4)
             HStack {
                 TextField("~/.codex (default)", text: $settings.codexHome)
                     .textFieldStyle(.roundedBorder)

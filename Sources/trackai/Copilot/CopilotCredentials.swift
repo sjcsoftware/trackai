@@ -96,38 +96,11 @@ enum CopilotAuth {
     }
 
     private static func ghToken(host: String) -> String? {
-        guard let gh = findGH() else { return nil }
-        let proc = Process()
-        proc.executableURL = gh
-        proc.arguments = ["auth", "token", "--hostname", hostname(host)]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        proc.standardInput = FileHandle.nullDevice
-        guard (try? proc.run()) != nil else { return nil }
-
-        let watchdog = DispatchWorkItem { if proc.isRunning { proc.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: watchdog)
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        watchdog.cancel()
-
-        guard proc.terminationReason == .exit, proc.terminationStatus == 0 else { return nil }
-        let token = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let gh = CommandLineTool.find("gh"),
+              let result = CommandLineTool.run(gh, arguments: ["auth", "token", "--hostname", hostname(host)],
+                                               timeout: 10),
+              result.status == 0 else { return nil }
+        let token = String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return token.isEmpty ? nil : token
-    }
-
-    /// An app started from the menu bar or at login has only the system PATH,
-    /// which leaves out the usual Homebrew and user install locations.
-    private static func findGH() -> URL? {
-        let fm = FileManager.default
-        let inherited = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        let extra = ["/opt/homebrew/bin", "/usr/local/bin",
-                     fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path]
-        for dir in inherited + extra {
-            let candidate = URL(fileURLWithPath: dir).appendingPathComponent("gh")
-            if fm.isExecutableFile(atPath: candidate.path) { return candidate }
-        }
-        return nil
     }
 }

@@ -43,6 +43,7 @@
 - **Read it at a glance.** The menu bar icon fills up and turns green, orange, then red as you use your limits. Pick the providers to show and each gets its own logo, side by side.
 - **Overview or detail.** **Overview** shows your limits. **Detailed** adds token counts, estimated cost, and a per-model breakdown.
 - **Nothing to set up.** trackai reads the logins Claude Code, Codex and Copilot already keep on your computer.
+- **Current without opening anything.** On macOS, your limits stay up to date even if you haven't run `claude` or `codex` for days: trackai asks Codex for its live limits and lets Claude Code renew its own login when it expires.
 - **Fits your desktop.** On Linux it follows your theme's colours and opens right under the tray icon, including in tiling window managers like i3.
 
 <p align="center">
@@ -95,6 +96,7 @@ In **Settings** you can:
 - set when the icon turns orange and red (50% and 80% by default)
 - adjust the panel's transparency, the refresh interval, and launch at login
 - add a second Claude account by pointing trackai at its config folder
+- on macOS, turn off renewing Claude Code's login or reading Codex's live limits (both on by default)
 
 ## Commands
 
@@ -112,15 +114,16 @@ In **Settings** you can:
 
 - **No icon on GNOME.** Install `gnome-shell-extension-appindicator`, then log out and back in.
 - **`trackai: command not found`.** Add `~/.local/bin` to your `PATH`, or use the full path the installer printed.
-- **Claude shows "login expired".** Run `claude` in a terminal and log in again. Codex keeps working on its own.
-- **Codex limits look old.** They update the next time you use Codex. The panel shows when they were last seen.
+- **Claude shows "login expired".** Run `claude` in a terminal and log in again. On macOS trackai renews Claude Code's login by itself, so you only see this when Claude Code would ask you to log in too.
+- **Codex limits look old.** On Linux, or with **Live limits without running Codex** off, they update the next time you use Codex. The panel shows when they were last seen.
 - **Copilot says it can't read its login.** On macOS, run `gh auth login` with the same GitHub account: macOS only lets Copilot's own app open its Keychain item without a password prompt, so trackai uses `gh` instead. On Linux, run `copilot login` again. Until then trackai shows the limits Copilot cached when it last started.
 - **Anything else.** Run `trackai logs` and [open an issue](https://github.com/sjcsoftware/trackai/issues).
 
 ## Privacy
 
 - trackai reads Claude Code's, Codex's and Copilot's files on your computer and never uploads them.
-- Its only network requests are Claude's and Copilot's read-only usage checks (to Anthropic and GitHub), each at most every five minutes. Codex makes none.
+- Its only network requests are Claude's and Copilot's read-only usage checks (to Anthropic and GitHub), each at most every five minutes.
+- On macOS it also asks the CLIs themselves, which use their own logins: `codex app-server` for Codex's limits, at most every five minutes, and, when Claude Code's login has expired, `claude -p /usage` to renew it. Neither sends anything to a model or saves a session.
 - Claude and Codex costs are estimates at API prices; subscriptions are not billed per token. Copilot costs are the AI credits Copilot logs for each request ($0.01 each).
 
 ## License

@@ -6,6 +6,9 @@ struct ClaudeCredentials {
     let expiresAt: Date?
     let subscriptionType: String?
     let rateLimitTier: String?
+    /// Claude Code holds a refresh token that has not lapsed, so it can renew
+    /// this login itself. trackai only checks that one is there, never uses it.
+    var canRenew = false
 
     var isExpired: Bool {
         guard let expiresAt else { return false }
@@ -128,9 +131,12 @@ enum ClaudeAuth {
         guard let token = oauth["accessToken"] as? String, !token.isEmpty else { return nil }
         var expires: Date?
         if let ms = oauth["expiresAt"] as? Double { expires = Date(timeIntervalSince1970: ms / 1000) }
+        let hasRefresh = (oauth["refreshToken"] as? String).map { !$0.isEmpty } ?? false
+        let refreshLapsed = (oauth["refreshTokenExpiresAt"] as? Double).map { $0 / 1000 < Date().timeIntervalSince1970 } ?? false
         return ClaudeCredentials(accessToken: token,
                                  expiresAt: expires,
                                  subscriptionType: oauth["subscriptionType"] as? String,
-                                 rateLimitTier: oauth["rateLimitTier"] as? String)
+                                 rateLimitTier: oauth["rateLimitTier"] as? String,
+                                 canRenew: hasRefresh && !refreshLapsed)
     }
 }
