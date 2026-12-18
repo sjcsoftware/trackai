@@ -33,7 +33,8 @@ now = datetime.now(timezone.utc)
 for kind, name, model, percent in (("claude", "Claude Code", "claude-sonnet-5", 32), ("codex", "Codex", "gpt-5.5", 68)):
     data = ProviderSnapshot(kind, name, "/fixture/" + kind)
     data.account.email = "developer@example.invalid"
-    data.subscription_type = "plus" if kind == "codex" else "pro"
+    data.subscription_type = "plus" if kind == "codex" else "max"
+    data.plan_label = None if kind == "codex" else "Max 5x"
     data.credential_status = "ok"
     data.local = TranscriptScanner()._aggregate([
         UsageEntry(str(i), model, now - timedelta(days=i, minutes=10), 40000, 20000, 0, 150000)
@@ -41,6 +42,10 @@ for kind, name, model, percent in (("claude", "Claude Code", "claude-sonnet-5", 
     data.api = ApiUsage([LimitInfo("session", "session", percent, now + timedelta(hours=2)),
                          LimitInfo("weekly", "weekly", percent / 2, now + timedelta(days=3))], None,
                         now - timedelta(hours=8 if kind == "codex" else 0))
+    if kind == "claude":
+        # Max plans carry a model-scoped weekly allowance (Fable's).
+        data.api.limits.insert(1, LimitInfo("weekly_scoped", "weekly", 3, now + timedelta(days=3),
+                                            is_active=False, scope="Fable"))
     if kind == "codex":
         data.api_error = "Limits as of the last Codex run (over 6 hours old)"
     state.accounts.append(data)
@@ -91,6 +96,10 @@ texts = [label.get_text() for label in _labels(panel.root)]
 assert "Daily" not in texts, "no provider has a daily limit, so there is no Daily row"
 assert "AI credits (monthly)" in texts and "525 / 11,000" in texts, "Copilot's monthly limit leads its card"
 assert "Weekly" not in texts, "AI-credit Copilot plans have no weekly window, so no local Weekly row"
+assert "Max 5x" in texts, "Claude's badge names the plan and its tier"
+fable = [label for label in _labels(panel.root) if label.get_text() == "Fable (weekly)"]
+assert len(fable) == 1 and fable[0].get_style_context().has_class("tc-faded"), "Fable's row, title faded"
+assert texts.index("Weekly limit") < texts.index("Fable (weekly)") < texts.index("Codex")
 panel.detailed = True
 panel.rebuild()
 render(panel, "linux-detailed")

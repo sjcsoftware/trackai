@@ -19,12 +19,20 @@ ENDPOINT = "https://api.anthropic.com/api/oauth/usage"
 TIMEOUT = 20.0
 
 
-class LimitInfo(object):
-    __slots__ = ("kind", "group", "percent", "resets_at", "is_active", "_display_name", "detail")
+# Window names for a model-scoped limit, by the limit's group.
+SCOPED_WINDOWS = {"session": "5h", "weekly": "weekly"}
 
-    def __init__(self, kind, group, percent, resets_at, is_active=True, display_name=None, detail=None):
+
+class LimitInfo(object):
+    __slots__ = ("kind", "group", "percent", "resets_at", "is_active", "_display_name", "detail", "scope")
+
+    def __init__(self, kind, group, percent, resets_at, is_active=True, display_name=None, detail=None,
+                 scope=None):
         self._display_name = display_name
         self.detail = detail          # optional figure such as "525 / 11,000"
+        # The model a scoped limit counts, such as "Fable" for Claude's
+        # "weekly_scoped" entry; None for a plan-wide limit.
+        self.scope = scope
         self.kind = kind
         self.group = group
         self.percent = percent
@@ -39,6 +47,9 @@ class LimitInfo(object):
     def display_name(self):
         if self._display_name:
             return self._display_name
+        if self.scope:
+            window = SCOPED_WINDOWS.get(self.group) or self.group.replace("_", " ")
+            return "{} ({})".format(self.scope, window)
         names = {
             "session": "Session (5h)",
             "weekly_all": "Weekly (all models)",
@@ -63,10 +74,20 @@ class ApiUsage(object):
 
     def limit(self, group):
         # type: (str) -> "LimitInfo | None"
+        """The plan-wide limit of a group. Model-scoped limits (Fable's weekly
+        allowance) share the group but never stand in for it."""
         for l in self.limits:
-            if l.group == group:
+            if l.group == group and not l.scope:
                 return l
         return None
+
+    @property
+    def scoped_limits(self):
+        # type: () -> list
+        """Model-scoped limits (e.g. Fable's weekly allowance), 5-hour first."""
+        order = {"session": 0, "weekly": 1}
+        return sorted((l for l in self.limits if l.scope),
+                      key=lambda l: order.get(l.group, 2))
 
     # Persisted to disk so restarts/updates keep the last good data instead of
     # immediately re-hitting the rate-limited endpoint.
@@ -88,6 +109,8 @@ class ApiUsage(object):
                 entry["name"] = l._display_name
             if l.detail:
                 entry["detail"] = l.detail
+            if l.scope:
+                entry["scope"] = l.scope
             d["limits"].append(entry)
         if self.extra_credits_used is not None:
             d["extraCreditsUsed"] = self.extra_credits_used
@@ -122,6 +145,7 @@ class ApiUsage(object):
                 is_active=bool(e.get("isActive", True)),
                 display_name=e["name"] if isinstance(e.get("name"), str) else None,
                 detail=e["detail"] if isinstance(e.get("detail"), str) else None,
+                scope=e["scope"] if isinstance(e.get("scope"), str) and e["scope"] else None,
             ))
         extra = d.get("extraCreditsUsed")
         return ApiUsage(
@@ -217,6 +241,7 @@ def parse(data):
                 percent=_number(entry.get("percent")),
                 resets_at=parse_iso8601(entry.get("resets_at") or ""),
                 is_active=bool(entry.get("is_active", True)),
+                scope=_scope_name(entry),
             ))
 
     # Fallback for schema drift: derive from five_hour / seven_day objects.
@@ -250,6 +275,29 @@ def parse(data):
 
     return ApiUsage(limits=limits, extra_credits_used=extra_credits,
                     fetched_at=datetime.now(timezone.utc))
+
+
+def _scope_name(entry):
+    # type: (dict) -> "str | None"
+    """The model a scoped limit counts. Claude answers with
+    ``"scope": {"model": {"display_name": "Fable"}}`` and ``"scope_key": "fable"``;
+    a plan-wide limit has ``"scope": null``."""
+    scope = entry.get("scope")
+    if isinstance(scope, dict):
+        model = scope.get("model")
+        if isinstance(model, dict):
+            name = model.get("display_name")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        surface = scope.get("surface")
+        if isinstance(surface, dict):
+            name = surface.get("display_name")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+    key = entry.get("scope_key")
+    if isinstance(key, str) and key.strip():
+        return " ".join(p[:1].upper() + p[1:] for p in key.strip().split("_") if p)
+    return None
 
 
 def _number(value):

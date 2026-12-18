@@ -154,6 +154,8 @@ label.tc-caption {{ font-size: 9.5px; font-weight: 700; color: {tertiary}; }}
 label.tc-note {{ font-size: 11px; color: {secondary}; }}
 label.tc-warn {{ font-size: 10.5px; font-weight: 500; color: #ff9f0a; }}
 label.tc-muted {{ font-size: 10px; font-weight: 500; color: {tertiary}; }}
+/* A model-scoped limit (Fable's) under the plan-wide ones: same row, quieter name. */
+label.tc-faded {{ color: {faded}; }}
 .tc-sep {{ background-color: {sep}; min-height: 1px; }}
 
 /* Quiet icon buttons and the Overview/Detailed switch, independent of the theme. */
@@ -213,6 +215,7 @@ tooltip label {{ color: {text}; font-weight: 500; }}
         fonts=font_stack(),
         text=_hex(text),
         secondary=_rgba(text, 0.66),
+        faded=_rgba(text, 0.6),
         tertiary=_rgba(text, 0.44),
         card=_rgba(ink, 0.05 if p.dark else 0.035),
         card_edge=_rgba(ink, 0.08),

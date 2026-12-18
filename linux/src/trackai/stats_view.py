@@ -136,13 +136,15 @@ class BarRow(Gtk.Box):
     """Name, coloured percentage and optional figure, the bar, then a caption."""
 
     def __init__(self, name, percent, value_text=None, subtitle=None, settings=None,
-                 emphasised=True, tint=None):
+                 emphasised=True, tint=None, faded=False):
         Gtk.Box.__init__(self, orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.settings = settings or Settings.shared()
         percent = max(0.0, float(percent or 0.0))
         head = _hbox(6)
-        head.pack_start(_label(name, "tc-name" if emphasised else "tc-name-small", ellipsize=True),
-                        True, True, 0)
+        title = _label(name, "tc-name" if emphasised else "tc-name-small", ellipsize=True)
+        if faded:
+            title.get_style_context().add_class("tc-faded")
+        head.pack_start(title, True, True, 0)
         if value_text:
             head.pack_end(_label(value_text, "tc-value", xalign=1.0), False, False, 0)
         head.pack_end(_percent_label(percent, "tc-percent" if emphasised else "tc-percent-small",
@@ -200,7 +202,7 @@ class ProviderCard(Gtk.Box):
         head.pack_start(_label(data.name, "tc-card-title"), False, False, 0)
         head.pack_start(_spacer(), True, True, 0)
         status = _status_text(data)
-        badge_text = status or (data.subscription_type or "").capitalize()
+        badge_text = status or data.plan_name
         if badge_text:
             badge = _label(badge_text, "tc-badge")
             if status:
@@ -234,6 +236,12 @@ def overview_card(data, settings):
         card.put(BarRow("Weekly", local.weekly_relative_percent, week_figure,
                         "vs. busiest 7-day stretch", settings))
 
+    # Model-scoped allowances (Claude's Fable limit) follow the plan-wide rows,
+    # their names faded so they never read as the plan's own 5h/weekly window.
+    for limit in (data.api.scoped_limits if data.api else []):
+        card.put(BarRow(limit.display_name, limit.percent, limit.detail,
+                        Formatting.resets_in(limit.resets_at), settings, faded=True))
+
     if data.api is not None and data.api_error:
         card.put(_label(data.api_error, "tc-warn", wrap=True))
     return card
@@ -246,9 +254,11 @@ def detailed_card(data, settings):
 
     card.put(_label("PLAN LIMITS", "tc-caption"))
     if data.api is not None and data.api.limits:
-        for limit in data.api.limits:
+        # Plan-wide limits first, then model-scoped ones (Fable's), as on the overview.
+        for limit in sorted(data.api.limits, key=lambda l: bool(l.scope)):
             card.put(BarRow(limit.display_name, limit.percent, limit.detail,
-                            Formatting.resets_in(limit.resets_at), settings, emphasised=False))
+                            Formatting.resets_in(limit.resets_at), settings, emphasised=False,
+                            faded=bool(limit.scope)))
         if data.api.extra_credits_used is not None:
             card.put(_label("Extra usage credits used: " + Formatting.usd(data.api.extra_credits_used), "tc-sub"))
         card.put(_label("observed " + data.api.fetched_at.astimezone().strftime("%b %d, %H:%M"), "tc-sub"))

@@ -15,7 +15,9 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from trackai import pricing, usage_api                      # noqa: E402
-from trackai.credentials import parse_credentials           # noqa: E402
+from trackai.credentials import (                           # noqa: E402
+    Account, parse_credentials, plan_from_organization_type, plan_label,
+)
 from trackai.transcripts import (                           # noqa: E402
     Formatting, TranscriptScanner, parse_iso8601,
 )
@@ -117,6 +119,34 @@ class UsageAPIParseTests(unittest.TestCase):
         self.assertEqual(kinds, ["session", "weekly_all"])
         self.assertEqual(usage.limits[0].percent, 61.0)
 
+    def test_model_scoped_limits(self):
+        # The shape Claude's endpoint answers with for a Max plan's Fable allowance.
+        payload = json.dumps({"limits": [
+            {"kind": "session", "group": "session", "percent": 12, "scope": None,
+             "resets_at": "2026-12-18T12:20:00+00:00", "is_active": False},
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 3,
+             "scope": {"model": {"id": None, "display_name": "Fable"}, "surface": None},
+             "scope_key": "fable", "resets_at": "2026-12-22T07:00:00+00:00", "is_active": False},
+            {"kind": "weekly_all", "group": "weekly", "percent": 15, "scope": None,
+             "resets_at": "2026-12-22T07:00:00+00:00", "is_active": True},
+            {"kind": "session_scoped", "group": "session", "percent": 40, "scope": None,
+             "scope_key": "fable"},
+        ]}).encode("utf-8")
+        usage = usage_api.parse(payload)
+        self.assertEqual([(l.display_name, l.scope) for l in usage.limits],
+                         [("Session (5h)", None), ("Fable (weekly)", "Fable"),
+                          ("Weekly (all models)", None), ("Fable (5h)", "Fable")])
+        # A scoped limit never stands in for the plan-wide one of its group.
+        self.assertEqual(usage.limit("weekly").kind, "weekly_all")
+        self.assertEqual(usage.limit("session").kind, "session")
+        self.assertEqual([l.kind for l in usage.scoped_limits], ["session_scoped", "weekly_scoped"])
+        only_scoped = usage_api.ApiUsage([usage.limits[1]], None, usage.fetched_at)
+        self.assertIsNone(only_scoped.limit("weekly"))
+
+        restored = usage_api.ApiUsage.from_dict(json.loads(json.dumps(usage.to_dict())))
+        self.assertEqual([l.display_name for l in restored.scoped_limits], ["Fable (5h)", "Fable (weekly)"])
+        self.assertEqual(restored.limit("weekly").percent, 15)
+
     def test_bad_payloads(self):
         self.assertIsNone(usage_api.parse(b"not json"))
         self.assertIsNone(usage_api.parse(b"[1, 2, 3]"))
@@ -162,6 +192,28 @@ class CredentialsTests(unittest.TestCase):
         past = (datetime.now(timezone.utc) - timedelta(hours=1)).timestamp() * 1000
         creds = parse_credentials(json.dumps({"accessToken": "t", "expiresAt": past}).encode())
         self.assertTrue(creds.is_expired)
+
+    def test_plan_from_profile(self):
+        self.assertEqual(plan_from_organization_type("claude_max"), "max")
+        self.assertEqual(plan_from_organization_type("claude_pro"), "pro")
+        self.assertEqual(plan_from_organization_type("enterprise"), "enterprise")
+        self.assertIsNone(plan_from_organization_type(None))
+        self.assertEqual(plan_label("max", "default_claude_max_5x"), "Max 5x")
+        self.assertEqual(plan_label("max", "default_claude_max_20x"), "Max 20x")
+        self.assertEqual(plan_label("pro", "default_claude_ai"), "Pro")
+        self.assertEqual(plan_label("pro", "default_claude_max_5x"), "Pro")
+        self.assertIsNone(plan_label(None))
+
+        # Credentials keep the plan from sign-in; the profile is current.
+        creds = parse_credentials(json.dumps({"claudeAiOauth": {
+            "accessToken": "t", "subscriptionType": "pro", "rateLimitTier": "default_claude_ai",
+            "accountUuid": "a1"}}).encode())
+        account = Account("/x", True)
+        self.assertEqual(account.current_plan(creds), ("pro", "default_claude_ai"))
+        account.account_uuid, account.plan, account.plan_tier = "a1", "max", "default_claude_max_5x"
+        self.assertEqual(account.current_plan(creds), ("max", "default_claude_max_5x"))
+        account.account_uuid = "someone-else"
+        self.assertEqual(account.current_plan(creds), ("pro", "default_claude_ai"))
 
     def test_rejects_junk(self):
         self.assertIsNone(parse_credentials(b"{}"))

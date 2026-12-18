@@ -475,6 +475,44 @@ class ClaudeRenewalTests(unittest.TestCase):
         self.assertEqual(len(self.runs()), 2)
 
 
+class ClaudePlanTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.config = Path(tmp.name) / "config"
+        self.config.mkdir()
+        patcher = patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cache = Path(tmp.name) / "cache"
+        self.settings = Settings().snapshot()
+        self.settings._values["extraConfigDirs"] = []
+        (self.config / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": "t", "expiresAt": (NOW.timestamp() + 3600) * 1000,
+            "subscriptionType": "pro", "rateLimitTier": "default_claude_ai", "accountUuid": "a1"}}))
+
+    def fetch(self, _token):
+        return ApiUsage([LimitInfo("session", "session", 12, None)], None, datetime.now(timezone.utc))
+
+    def scan(self):
+        return ClaudeProvider(self.cache, self.fetch).scan(self.settings, offline=True)[0]
+
+    def profile(self, uuid):
+        (self.config / ".claude.json").write_text(json.dumps({"oauthAccount": {
+            "accountUuid": uuid, "emailAddress": "me@example.com", "organizationType": "claude_max",
+            "organizationRateLimitTier": "default_claude_max_5x", "userRateLimitTier": None}}))
+
+    def test_upgraded_plan_comes_from_claude_codes_profile(self):
+        data = self.scan()
+        self.assertEqual((data.subscription_type, data.plan_name), ("pro", "Pro"))
+        self.profile("a1")
+        data = self.scan()
+        self.assertEqual((data.subscription_type, data.rate_limit_tier, data.plan_name),
+                         ("max", "default_claude_max_5x", "Max 5x"))
+        self.profile("another-account")
+        self.assertEqual(self.scan().plan_name, "Pro")
+
+
 FAKE_CODEX = """
 import json, os, sys, time
 mode = os.environ.get("FAKE_MODE", "ok")

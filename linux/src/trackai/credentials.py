@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from datetime import datetime, timezone
 
@@ -28,13 +29,18 @@ STATUS_TEXT = {
 
 
 class OAuthCredentials(object):
-    __slots__ = ("access_token", "expires_at", "subscription_type", "rate_limit_tier", "can_renew")
+    __slots__ = ("access_token", "expires_at", "subscription_type", "rate_limit_tier", "can_renew",
+                 "account_uuid")
 
-    def __init__(self, access_token, expires_at, subscription_type, rate_limit_tier, can_renew=False):
+    def __init__(self, access_token, expires_at, subscription_type, rate_limit_tier, can_renew=False,
+                 account_uuid=None):
         self.access_token = access_token
         self.expires_at = expires_at
+        # Both as of sign-in: Claude Code does not rewrite them when the plan
+        # changes, so Account.plan (from its profile) wins when it has one.
         self.subscription_type = subscription_type
         self.rate_limit_tier = rate_limit_tier
+        self.account_uuid = account_uuid
         # Claude Code holds a refresh token that has not lapsed, so it can
         # renew this login itself. trackai only checks that one is there.
         self.can_renew = can_renew
@@ -47,7 +53,8 @@ class OAuthCredentials(object):
 
 
 class Account(object):
-    __slots__ = ("id", "config_dir", "is_default", "email", "organization_name")
+    __slots__ = ("id", "config_dir", "is_default", "email", "organization_name",
+                 "account_uuid", "plan", "plan_tier")
 
     def __init__(self, config_dir, is_default):
         self.id = config_dir
@@ -55,6 +62,21 @@ class Account(object):
         self.is_default = is_default
         self.email = None
         self.organization_name = None
+        # From the profile Claude Code keeps refreshing in its .claude.json:
+        # the plan as it is now ("max"), and its rate-limit tier
+        # ("default_claude_max_5x").
+        self.account_uuid = None
+        self.plan = None
+        self.plan_tier = None
+
+    def current_plan(self, creds):
+        # type: (OAuthCredentials) -> tuple
+        """(plan, tier) for this login: the profile's when it is the same
+        account, else what the credentials recorded at sign-in."""
+        same = not (self.account_uuid and creds.account_uuid) or self.account_uuid == creds.account_uuid
+        if same and self.plan:
+            return self.plan, self.plan_tier or creds.rate_limit_tier
+        return creds.subscription_type, creds.rate_limit_tier
 
     @property
     def label(self):
@@ -90,7 +112,13 @@ def discover_accounts(extra_config_dirs):
             return
         seen.add(path)
         account = Account(path, is_default)
-        account.email, account.organization_name = read_account_info(path)
+        profile = read_profile(path)
+        account.email = _text(profile.get("emailAddress"))
+        account.organization_name = _text(profile.get("organizationName"))
+        account.account_uuid = _text(profile.get("accountUuid"))
+        account.plan = plan_from_organization_type(profile.get("organizationType"))
+        account.plan_tier = (_text(profile.get("userRateLimitTier"))
+                             or _text(profile.get("organizationRateLimitTier")))
         accounts.append(account)
 
     add(default_config_dir(), True)
@@ -103,7 +131,14 @@ def discover_accounts(extra_config_dirs):
 
 def read_account_info(config_dir):
     # type: (str) -> tuple
-    """Read email/org from the account's claude.json.
+    """Read email/org from the account's claude.json."""
+    profile = read_profile(config_dir)
+    return (_text(profile.get("emailAddress")), _text(profile.get("organizationName")))
+
+
+def read_profile(config_dir):
+    # type: (str) -> dict
+    """The ``oauthAccount`` profile from the account's claude.json, or {}.
 
     ``~/.claude.json`` for the default config dir, ``<dir>/.claude.json`` for
     custom ones.
@@ -123,11 +158,34 @@ def read_account_info(config_dir):
         oauth = obj.get("oauthAccount")
         if not isinstance(oauth, dict):
             continue
-        email = oauth.get("emailAddress")
-        org = oauth.get("organizationName")
-        return (email if isinstance(email, str) else None,
-                org if isinstance(org, str) else None)
-    return (None, None)
+        return oauth
+    return {}
+
+
+def _text(value):
+    return value if isinstance(value, str) and value else None
+
+
+def plan_from_organization_type(value):
+    # type: (object) -> "str | None"
+    """``claude_max`` -> ``max``, ``claude_pro`` -> ``pro``, and so on."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip().lower()
+    return value[len("claude_"):] if value.startswith("claude_") and len(value) > 7 else value
+
+
+def plan_label(plan, tier=None):
+    # type: (str, str) -> "str | None"
+    """What the card's badge says: "Max 5x" for ``max`` on a
+    ``default_claude_max_5x`` tier, else the plan capitalised."""
+    if not plan:
+        return None
+    label = " ".join(p[:1].upper() + p[1:] for p in plan.replace("_", " ").split())
+    match = re.search(r"_(\d+x)$", tier or "")
+    if match and plan.lower() in (tier or "").lower():
+        label += " " + match.group(1)
+    return label
 
 
 def load(account):
@@ -209,4 +267,5 @@ def parse_credentials(data):
         subscription_type=sub if isinstance(sub, str) else None,
         rate_limit_tier=tier if isinstance(tier, str) else None,
         can_renew=isinstance(refresh, str) and bool(refresh) and not lapsed,
+        account_uuid=_text(oauth.get("accountUuid")),
     )

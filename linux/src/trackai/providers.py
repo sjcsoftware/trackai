@@ -23,6 +23,7 @@ class ProviderSnapshot:
         self.account = account or credentials.Account(str(config_dir), True)
         self.credential_status = "missing"
         self.subscription_type = self.rate_limit_tier = None
+        self.plan_label = None    # set when the plan reads better than its id ("Max 5x")
         self.api = None
         self.api_error = None
         self.local = LocalStats()
@@ -36,6 +37,10 @@ class ProviderSnapshot:
     @property
     def id(self):
         return self.kind + ":" + self.account.id
+
+    @property
+    def plan_name(self):
+        return self.plan_label or (self.subscription_type or "").capitalize() or None
 
     @property
     def label(self):
@@ -148,8 +153,8 @@ class ClaudeProvider:
                     and settings.claude_renew_login):
                 creds, snap.credential_status = self._renew(account, creds, snap.credential_status, force)
             if creds:
-                snap.subscription_type = creds.subscription_type
-                snap.rate_limit_tier = creds.rate_limit_tier
+                snap.subscription_type, snap.rate_limit_tier = account.current_plan(creds)
+                snap.plan_label = credentials.plan_label(snap.subscription_type, snap.rate_limit_tier)
                 try:
                     snap.api, snap.api_error = self.cache.get(
                         creds.access_token, force, allow_fetch=not creds.is_expired and not offline)

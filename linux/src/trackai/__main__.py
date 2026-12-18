@@ -17,11 +17,11 @@ def serialize(data):
     return {
         "provider": data.kind, "name": data.name, "email": data.account.email,
         "configDir": data.account.config_dir, "status": data.credential_status,
-        "plan": data.subscription_type, "planDetail": data.rate_limit_tier,
+        "plan": data.subscription_type, "planName": data.plan_name, "planDetail": data.rate_limit_tier,
         "limitsError": data.api_error,
         "limitsFetchedAt": iso(data.api.fetched_at) if data.api else None,
         "limits": [{"name": l.display_name, "kind": l.kind, "percent": l.percent, "detail": l.detail,
-                    "resetsAt": iso(l.resets_at)} for l in data.api.limits] if data.api else [],
+                    "scope": l.scope, "resetsAt": iso(l.resets_at)} for l in data.api.limits] if data.api else [],
         "local": {"today": local.today.to_dict(), "last5h": local.last5h.to_dict(),
                   "last7d": local.last7d.to_dict(), "last30d": local.last30d.to_dict(),
                   "allTime": local.all_time.to_dict(),
@@ -51,7 +51,7 @@ def main(argv=None):
         print("trackai setup\n=============")
         for item in data:
             print("{}: {}{}".format(item.name, item.credential_status,
-                                  " (" + item.subscription_type + ")" if item.subscription_type else ""))
+                                  " (" + item.plan_name + ")" if item.plan_name else ""))
             if item.api_error:
                 print("  " + item.api_error)
         if any(d.credential_status == "ok" for d in data):
