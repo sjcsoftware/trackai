@@ -40,16 +40,20 @@ final class ClaudeProvider: UsageProvider {
             return snap
         }
 
-        let info = ClaudeAuth.accountInfo(configDir: primary)
-        snap.accountLabel = info.email
+        let profile = ClaudeAuth.profile(configDir: primary)
+        snap.accountLabel = profile.email
         let skipPrompt = onMain { Settings.shared.claudeSkipKeychainPrompt }
         let renew = onMain { Settings.shared.claudeRenewLogin }
         var current = Login(skipPrompt: skipPrompt)
         if let creds = ClaudeAuth.load(configDir: primary, isDefault: true, skipKeychainPrompt: skipPrompt) {
             snap.status = creds.isExpired ? .expired : .ok
-            snap.planName = creds.subscriptionType
+            // The plan Claude Code recorded at sign-in goes stale on an
+            // upgrade; its profile has the current one.
+            let plan = profile.currentPlan(creds)
+            snap.planName = plan.plan
+            snap.planLabel = ClaudeProfile.label(plan: plan.plan, tier: plan.tier)
             // "default_claude_ai" is noise; only surface a distinctive tier.
-            snap.planDetail = creds.rateLimitTier.flatMap { $0.hasPrefix("default") ? nil : $0 }
+            snap.planDetail = plan.tier.flatMap { $0.hasPrefix("default") ? nil : $0 }
             current.token = creds.isExpired ? nil : creds.accessToken
             current.renewable = renew && creds.isExpired && creds.canRenew
         } else {

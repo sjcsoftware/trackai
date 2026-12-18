@@ -152,6 +152,25 @@ Claude Code transcripts (`~/.claude/projects/**/*.jsonl`): assistant records wit
 `message.model`, `message.usage.{input_tokens,output_tokens,cache_creation_input_tokens,cache_read_input_tokens}`,
 top-level `timestamp` and `requestId`. Deduped by `message.id:requestId`.
 
+Claude's usage endpoint (`/api/oauth/usage`): `limits[]` entries carry `kind`,
+`group` (`session`/`weekly`), `percent`, `resets_at`, `is_active` and `scope`.
+A plan-wide limit has `scope: null`; a model-scoped one (Max plans:
+`kind: "weekly_scoped"`, `scope.model.display_name: "Fable"`, `scope_key:
+"fable"`) shares its group but is never read as the plan's own window
+(`ProviderSnapshot.primaryLimit`/`weeklyLimit` skip it; Linux: `ApiUsage.limit`).
+It gets its own row, named "Fable (weekly)" (or "Fable (5h)" for a
+session-group one), title faded, after the plan-wide rows. As of December 2026
+Fable has only the weekly scoped limit, no 5-hour one.
+
+The Claude plan: `.credentials.json`'s (or the Keychain item's)
+`subscriptionType`/`rateLimitTier` are recorded at sign-in
+(`subscriptionTypeSource: "sign_in"`) and are not updated on an upgrade.
+`oauthAccount` in `~/.claude.json` (`<dir>/.claude.json` for an extra config
+dir), which Claude Code refreshes, gives `organizationType` (`claude_max`) and
+`organizationRateLimitTier` (`default_claude_max_5x`); it wins when its
+`accountUuid` matches the credentials', and the badge reads "Max 5x"
+(`ClaudeProfile`; Linux: `Account.current_plan`).
+
 Codex rollout logs (`~/.codex/sessions/**/*.jsonl`), two generations:
 
 - Newer: one `token_usage_record` per response, `payload.usage` is that

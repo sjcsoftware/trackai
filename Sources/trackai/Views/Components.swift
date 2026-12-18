@@ -11,6 +11,9 @@ struct BarRow: View {
     /// Set for bars that show a share rather than a quota, so they are not
     /// coloured as if the user were close to a limit.
     var tint: Color?
+    /// A model-scoped limit (Fable's) under the plan-wide ones: same row, quieter
+    /// name, so it never reads as the plan's own window.
+    var faded = false
     @ObservedObject private var settings = Settings.shared
 
     private var barColor: Color { tint ?? settings.usageColor(percent: percent) }
@@ -20,6 +23,7 @@ struct BarRow: View {
             HStack(spacing: 6) {
                 Text(name)
                     .font(.system(size: emphasised ? 12 : 11, weight: emphasised ? .semibold : .medium))
+                    .foregroundStyle(faded ? Color.primary.opacity(0.6) : Color.primary)
                 Spacer(minLength: 4)
                 Text(Formatting.percent(percent))
                     .font(.system(size: emphasised ? 12 : 11, weight: .semibold, design: .rounded))
@@ -100,8 +104,8 @@ struct ProviderBox<Content: View>: View {
                 Text(snapshot.kind.displayName)
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer(minLength: 4)
-                if let plan = snapshot.planName, snapshot.status == .ok {
-                    Text(plan.capitalized)
+                if let plan = snapshot.planTitle, snapshot.status == .ok {
+                    Text(plan)
                         .font(.system(size: 9.5, weight: .semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)

@@ -132,8 +132,19 @@ struct LimitInfo: Identifiable, Equatable {
     let percent: Double     // 0-100 used
     let resetsAt: Date?
     var detail: String?     // optional figure such as "525 / 11,000"
+    /// The model a scoped limit counts, such as "Fable" for Claude's
+    /// "weekly_scoped" entry; nil for a plan-wide limit. A scoped limit shares
+    /// its group but never stands in for the plan's own window.
+    var scope: String?
 
     var id: String { kind }
+
+    /// "Fable (weekly)" or "Fable (5h)": a scoped limit is named by its model
+    /// and window.
+    static func scopedName(scope: String, group: String) -> String {
+        let window = ["session": "5h", "weekly": "weekly"][group] ?? group.replacingOccurrences(of: "_", with: " ")
+        return "\(scope) (\(window))"
+    }
 }
 
 /// Everything a provider knows about one configured account.
@@ -141,6 +152,7 @@ struct ProviderSnapshot {
     var kind: ProviderKind
     var accountLabel: String?          // usually an email
     var planName: String?              // "max", "plus", …
+    var planLabel: String?             // set when the plan reads better than its id ("Max 5x")
     var planDetail: String?            // rate limit tier, credits, …
     var status: ConfigStatus = .missing
     var limits: [LimitInfo] = []
@@ -151,10 +163,22 @@ struct ProviderSnapshot {
     /// "weekly" metric reads the primary limit.
     var hasWeekly = true
 
+    /// What the badge says: "Max 5x", else the plan id capitalised.
+    var planTitle: String? { planLabel ?? planName.map(\.capitalized) }
+
     /// The limit the overview leads with and the "session" metric reads.
-    var primaryLimit: LimitInfo? { limits.first { $0.group == kind.primaryLimitGroup } }
-    /// Server-reported weekly window, if the provider has one.
-    var weeklyLimit: LimitInfo? { limits.first { $0.group == "weekly" } }
+    var primaryLimit: LimitInfo? { limits.first { $0.group == kind.primaryLimitGroup && $0.scope == nil } }
+    /// Server-reported weekly window, if the provider has one. Model-scoped
+    /// limits (Fable's weekly allowance) never stand in for it.
+    var weeklyLimit: LimitInfo? { limits.first { $0.group == "weekly" && $0.scope == nil } }
+    /// Model-scoped limits (Claude's Fable allowance), 5-hour first.
+    var scopedLimits: [LimitInfo] {
+        let order = ["session": 0, "weekly": 1]
+        return limits.filter { $0.scope != nil }
+            .enumerated()
+            .sorted { (order[$0.element.group] ?? 2, $0.offset) < (order[$1.element.group] ?? 2, $1.offset) }
+            .map(\.element)
+    }
 
     /// Headline "weekly" number: the plan's weekly window when known, else local.
     var weeklyPercent: Double? {

@@ -19,6 +19,7 @@ struct ApiUsage {
                                         "displayName": l.displayName, "percent": l.percent]
                 if let r = l.resetsAt { e["resetsAt"] = r.timeIntervalSince1970 }
                 if let detail = l.detail { e["detail"] = detail }
+                if let scope = l.scope { e["scope"] = scope }
                 return e
             },
         ]
@@ -39,7 +40,8 @@ struct ApiUsage {
                              displayName: (e["displayName"] as? String) ?? kind,
                              percent: (e["percent"] as? Double) ?? 0,
                              resetsAt: (e["resetsAt"] as? Double).map { Date(timeIntervalSince1970: $0) },
-                             detail: e["detail"] as? String)
+                             detail: e["detail"] as? String,
+                             scope: (e["scope"] as? String).flatMap { $0.isEmpty ? nil : $0 })
         }
         return ApiUsage(limits: limits,
                         extraCreditsUSD: d["extraCredits"] as? Double,
@@ -102,11 +104,16 @@ enum ClaudeUsageAPI {
             for entry in arr {
                 guard let kind = entry["kind"] as? String else { continue }
                 let percent = (entry["percent"] as? Double) ?? Double(entry["percent"] as? Int ?? 0)
+                let scope = scopeName(entry)
+                let group = scope == nil ? normalizedGroup(kind: kind, raw: entry["group"] as? String)
+                                         : scopedGroup(kind: kind, raw: entry["group"] as? String)
                 limits.append(LimitInfo(kind: kind,
-                                        group: normalizedGroup(kind: kind, raw: entry["group"] as? String),
-                                        displayName: displayName(for: kind),
+                                        group: group,
+                                        displayName: scope.map { LimitInfo.scopedName(scope: $0, group: group) }
+                                            ?? displayName(for: kind),
                                         percent: percent,
-                                        resetsAt: ISODate.parse(entry["resets_at"] as? String)))
+                                        resetsAt: ISODate.parse(entry["resets_at"] as? String),
+                                        scope: scope))
             }
         }
 
@@ -133,6 +140,33 @@ enum ClaudeUsageAPI {
         }
 
         return ApiUsage(limits: limits, extraCreditsUSD: extraCredits, fetchedAt: Date())
+    }
+
+    /// The model a scoped limit counts. Claude answers with
+    /// `"scope": {"model": {"display_name": "Fable"}}` and `"scope_key": "fable"`;
+    /// a plan-wide limit has `"scope": null`.
+    static func scopeName(_ entry: [String: Any]) -> String? {
+        func name(_ obj: Any?) -> String? {
+            guard let s = ((obj as? [String: Any])?["display_name"] as? String)?
+                .trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
+            return s
+        }
+        if let scope = entry["scope"] as? [String: Any],
+           let found = name(scope["model"]) ?? name(scope["surface"]) {
+            return found
+        }
+        if let key = (entry["scope_key"] as? String)?.trimmingCharacters(in: .whitespaces), !key.isEmpty {
+            return key.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }
+                .joined(separator: " ")
+        }
+        return nil
+    }
+
+    /// A scoped limit keeps the window it counts ("session"/"weekly") as its
+    /// group; the plan-wide lookups skip it by its scope.
+    private static func scopedGroup(kind: String, raw: String?) -> String {
+        if let raw, !raw.isEmpty { return raw }
+        return kind.hasPrefix("session") || kind.hasPrefix("five_hour") ? "session" : "weekly"
     }
 
     /// Collapse Anthropic's kinds into the "session"/"weekly" groups the UI uses.

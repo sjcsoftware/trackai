@@ -7,7 +7,7 @@ cd "$ROOT"
 
 [ "$(uname -s)" = "Darwin" ] || { echo "The Mac app build requires macOS. On Linux run ./linux/scripts/build.sh." >&2; exit 1; }
 
-VERSION="${1:-0.5.3}"
+VERSION="${1:-0.5.4}"
 APP_NAME="TrackAI"
 BUNDLE_ID="com.chaseungjoon.trackai"
 DIST="$ROOT/dist"

@@ -213,7 +213,7 @@ struct SettingsView: View {
         guard let snap = state.snapshots[kind] else { return "checking…" }
         var bits = [snap.status.summary]
         if let label = snap.accountLabel { bits.append(label) }
-        if let plan = snap.planName { bits.append(plan.capitalized) }
+        if let plan = snap.planTitle { bits.append(plan) }
         return bits.joined(separator: " · ")
     }
 

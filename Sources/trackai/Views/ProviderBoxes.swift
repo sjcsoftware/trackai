@@ -3,7 +3,8 @@ import SwiftUI
 /// Overview: the three headline numbers for one provider, in the order the
 /// windows actually tighten — the rolling session first, then the week. None of
 /// the providers has a daily limit, so there is no Daily row. Plans with no
-/// weekly window (Copilot's AI-credit plans) skip the second row.
+/// weekly window (Copilot's AI-credit plans) skip the second row. Model-scoped
+/// allowances (Claude's Fable limit on Max plans) follow, their names faded.
 struct OverviewBoxView: View {
     let snapshot: ProviderSnapshot
 
@@ -13,6 +14,14 @@ struct OverviewBoxView: View {
                 primaryRow
                 if snapshot.weeklyIsFromPlan || snapshot.hasWeekly {
                     weeklyRow(local)
+                }
+                ForEach(snapshot.scopedLimits) { limit in
+                    BarRow(name: limit.displayName,
+                           percent: limit.percent,
+                           valueText: limit.detail,
+                           subtitle: Formatting.resetsIn(limit.resetsAt),
+                           emphasised: true,
+                           faded: true)
                 }
             } else {
                 Text(emptyMessage)
@@ -111,11 +120,13 @@ struct DetailBoxView: View {
     private var planSection: some View {
         sectionTitle("Plan limits")
         if !snapshot.limits.isEmpty {
-            ForEach(snapshot.limits) { limit in
+            // Plan-wide limits first, then model-scoped ones (Fable's), as on the overview.
+            ForEach(snapshot.limits.filter { $0.scope == nil } + snapshot.scopedLimits) { limit in
                 BarRow(name: limit.displayName,
                        percent: limit.percent,
                        valueText: limit.detail,
-                       subtitle: Formatting.resetsIn(limit.resetsAt))
+                       subtitle: Formatting.resetsIn(limit.resetsAt),
+                       faded: limit.scope != nil)
             }
             if let note = snapshot.limitsError {
                 Text(note).font(.system(size: 9.5)).foregroundStyle(.tertiary)

@@ -34,12 +34,14 @@ func gatherCLI() -> [[String: Any]] {
             "status": snapshot.status.summary,
             "account": snapshot.accountLabel ?? NSNull(),
             "plan": snapshot.planName ?? NSNull(),
+            "planName": snapshot.planTitle ?? NSNull(),
         ]
         entry["limits"] = snapshot.limits.map { l -> [String: Any] in
             var d: [String: Any] = ["kind": l.kind, "group": l.group,
                                     "name": l.displayName, "percent": l.percent]
             if let r = l.resetsAt { d["resetsAt"] = ISODate.string(r) }
             if let detail = l.detail { d["detail"] = detail }
+            d["scope"] = l.scope ?? NSNull()
             return d
         }
         if let err = snapshot.limitsError { entry["limitsNote"] = err }
@@ -80,7 +82,7 @@ if arguments.contains("--setup") {
         print("")
         print("• \(name): \(status)")
         if let account = entry["account"] as? String { print("  Account: \(account)") }
-        if let plan = entry["plan"] as? String { print("  Plan:    \(plan)") }
+        if let plan = entry["planName"] as? String { print("  Plan:    \(plan)") }
         if let limits = entry["limits"] as? [[String: Any]], !limits.isEmpty {
             for l in limits {
                 print(String(format: "  %@: %.0f%% used",

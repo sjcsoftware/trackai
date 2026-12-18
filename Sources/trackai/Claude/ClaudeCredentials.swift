@@ -4,8 +4,11 @@ import Security
 struct ClaudeCredentials {
     let accessToken: String
     let expiresAt: Date?
+    // Both as of sign-in: Claude Code does not rewrite them when the plan
+    // changes, so the profile's plan (`ClaudeProfile.currentPlan`) wins.
     let subscriptionType: String?
     let rateLimitTier: String?
+    var accountUuid: String?
     /// Claude Code holds a refresh token that has not lapsed, so it can renew
     /// this login itself. trackai only checks that one is there, never uses it.
     var canRenew = false
@@ -13,6 +16,45 @@ struct ClaudeCredentials {
     var isExpired: Bool {
         guard let expiresAt else { return false }
         return expiresAt.timeIntervalSinceNow < 60
+    }
+}
+
+/// The `oauthAccount` profile Claude Code keeps refreshing in its claude.json:
+/// who is signed in, and the plan as it is now ("max", on the
+/// "default_claude_max_5x" tier), which the credentials do not track.
+struct ClaudeProfile {
+    var email: String?
+    var organization: String?
+    var accountUuid: String?
+    var plan: String?
+    var planTier: String?
+
+    /// (plan, tier) for this login: the profile's when it is the same account,
+    /// else what the credentials recorded at sign-in.
+    func currentPlan(_ creds: ClaudeCredentials) -> (plan: String?, tier: String?) {
+        let same = accountUuid == nil || creds.accountUuid == nil || accountUuid == creds.accountUuid
+        if same, let plan { return (plan, planTier ?? creds.rateLimitTier) }
+        return (creds.subscriptionType, creds.rateLimitTier)
+    }
+
+    /// `claude_max` -> `max`, `claude_pro` -> `pro`, and so on.
+    static func plan(fromOrganizationType value: Any?) -> String? {
+        guard let raw = (value as? String)?.trimmingCharacters(in: .whitespaces).lowercased(),
+              !raw.isEmpty else { return nil }
+        return raw.hasPrefix("claude_") && raw.count > 7 ? String(raw.dropFirst(7)) : raw
+    }
+
+    /// What the badge says: "Max 5x" for `max` on a `default_claude_max_5x`
+    /// tier, else the plan capitalised.
+    static func label(plan: String?, tier: String?) -> String? {
+        guard let plan, !plan.isEmpty else { return nil }
+        var label = plan.replacingOccurrences(of: "_", with: " ").split(separator: " ")
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        if let tier, tier.lowercased().contains(plan.lowercased()),
+           let range = tier.range(of: #"_(\d+x)$"#, options: .regularExpression) {
+            label += " " + tier[range].dropFirst()
+        }
+        return label
     }
 }
 
@@ -43,8 +85,9 @@ enum ClaudeAuth {
         return dirs
     }
 
-    /// email/organization from claude.json next to the config dir.
-    static func accountInfo(configDir: URL) -> (email: String?, organization: String?) {
+    /// The `oauthAccount` profile from claude.json next to the config dir:
+    /// `~/.claude.json` for the default dir, `<dir>/.claude.json` for others.
+    static func profile(configDir: URL) -> ClaudeProfile {
         var candidates = [configDir.appendingPathComponent(".claude.json")]
         let home = FileManager.default.homeDirectoryForCurrentUser
         if configDir.standardizedFileURL.path == home.appendingPathComponent(".claude").path {
@@ -54,9 +97,16 @@ enum ClaudeAuth {
             guard let data = try? Data(contentsOf: url),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let oauth = obj["oauthAccount"] as? [String: Any] else { continue }
-            return (oauth["emailAddress"] as? String, oauth["organizationName"] as? String)
+            func text(_ key: String) -> String? {
+                (oauth[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            }
+            return ClaudeProfile(email: text("emailAddress"),
+                                 organization: text("organizationName"),
+                                 accountUuid: text("accountUuid"),
+                                 plan: ClaudeProfile.plan(fromOrganizationType: oauth["organizationType"]),
+                                 planTier: text("userRateLimitTier") ?? text("organizationRateLimitTier"))
         }
-        return (nil, nil)
+        return ClaudeProfile()
     }
 
     /// Credentials file first, then the Keychain (default config dir only).
@@ -137,6 +187,7 @@ enum ClaudeAuth {
                                  expiresAt: expires,
                                  subscriptionType: oauth["subscriptionType"] as? String,
                                  rateLimitTier: oauth["rateLimitTier"] as? String,
+                                 accountUuid: (oauth["accountUuid"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                                  canRenew: hasRefresh && !refreshLapsed)
     }
 }
